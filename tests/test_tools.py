@@ -123,3 +123,31 @@ def test_calculator():
     assert safe_eval("(125000-100000)/100000*100") == 25
     with pytest.raises(Exception):
         safe_eval("__import__('os')")
+
+
+async def test_breakdown_compare_previous(fake):
+    _, text, _ = await call(fake, "sales_breakdown", {"date_from": "2026-12-01", "date_to": "2026-12-01",
+                                                       "group_by": "dish", "compare_previous": True, "sort_by": "change"})
+    rows = {r["dish"]: r for r in json.loads(text)["строки"]}
+    assert rows["Борщ"]["изменение_выручки_%"] == 0.0
+    assert rows["Стейк"]["изменение_выручки_%"] is None          # в прошлом периоде не было — нет базы
+    assert rows["Окрошка"]["изменение_выручки_%"] == -100.0       # пропало из продаж
+
+
+async def test_menu_abc(fake):
+    _, text, _ = await call(fake, "menu_abc", {"date_from": "2026-12-01", "date_to": "2026-12-01"})
+    data = json.loads(text)
+    by = {d["блюдо"]: d for d in data["блюда"]}
+    assert by["Стейк"]["ABC_выручка"] == "A"          # 70% выручки
+    assert by["Борщ"]["ABC_выручка"] == "A"           # пересекает границу 80% — ещё A
+    assert by["Морс"]["ABC_выручка"] == "B"
+    assert by["Салат"]["ABC_выручка"] == "C"
+    assert by["Тартар"]["класс"] == "CC"
+    assert "Тартар" in data["худшие_CC"]
+
+
+async def test_deleted_items(fake):
+    _, text, err = await call(fake, "deleted_items", {"date_from": "2026-12-01", "date_to": "2026-12-01"})
+    assert not err
+    data = json.loads(text)
+    assert data["итого_сумма"] == 4500 and data["строки"][0]["waiter"] == "Петров Олег"

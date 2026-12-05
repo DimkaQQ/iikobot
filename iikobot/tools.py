@@ -43,6 +43,7 @@ GROUPINGS = {
 ORDER_LEVEL = {"waiter", "cashier", "hour", "weekday", "day", "order_type", "department"}
 
 MAX_RESULT_CHARS = 40_000
+FULL_KEY = "__full__"  # полные таблицы для выгрузки (модели не показываются)
 
 
 @dataclass
@@ -53,11 +54,45 @@ class ToolRun:
     summary: str
 
 
+class ResultStore:
+    """Результаты запросов к iiko в разговоре — по ним строятся таблицы и графики."""
+    MAX = 40
+
+    def __init__(self) -> None:
+        self.items: dict[str, dict[str, Any]] = {}
+        self._n = 0
+
+    def add(self, data: dict[str, Any]) -> str:
+        self._n += 1
+        rid = f"R{self._n}"
+        self.items[rid] = data
+        while len(self.items) > self.MAX:
+            self.items.pop(next(iter(self.items)))
+        return rid
+
+    def get(self, rid: str) -> dict[str, Any]:
+        if rid not in self.items:
+            raise ToolInputError(f"Нет результата {rid}. Доступны: {', '.join(self.items) or 'нет'} — "
+                                 "сначала запросите данные из iiko")
+        return self.items[rid]
+
+
+@dataclass
+class Attachment:
+    kind: str          # "photo"
+    data: bytes
+    caption: str
+
+
 @dataclass
 class ToolContext:
     iiko: IikoClient
     org: OrgConfig
+    store: ResultStore = field(default_factory=ResultStore)
+    sheets: Any = None  # outputs.SheetsExporter
     runs: list[ToolRun] = field(default_factory=list)
+    attachments: list[Attachment] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
 
 
 class ToolInputError(ValueError):
@@ -205,48 +240,178 @@ async def sales_summary(ctx: ToolContext, args: dict) -> dict:
     return result
 
 
+def _prev_period(d1: date, d2: date) -> tuple[date, date]:
+    length = (d2 - d1).days + 1
+    p2 = d1 - timedelta(days=1)
+    return p2 - timedelta(days=length - 1), p2
+
+
 async def sales_breakdown(ctx: ToolContext, args: dict) -> dict:
     d1, d2 = _period(args)
     depts = resolve_departments(ctx, args.get("departments"))
-    by = args.get("group_by")
-    if by not in GROUPINGS:
-        raise ToolInputError(f"group_by должен быть одним из: {', '.join(GROUPINGS)}")
-    field_name = GROUPINGS[by]
-    order_level = by in ORDER_LEVEL
+    by, by2 = args.get("group_by"), args.get("group_by2")
+    for g in filter(None, (by, by2)):
+        if g not in GROUPINGS:
+            raise ToolInputError(f"group_by/group_by2 должны быть из: {', '.join(GROUPINGS)}")
+    if not by:
+        raise ToolInputError("Нужен group_by")
+    keys = [by] + ([by2] if by2 and by2 != by else [])
+    fields = [GROUPINGS[k] for k in keys]
+    order_level = all(k in ORDER_LEVEL for k in keys)
     wanted = [REVENUE, GROSS, DISCOUNT, QTY, CHECKS, COST] + ([GUESTS] if order_level else [])
     aggs, missing = await _available(ctx, "SALES", wanted)
     filters = _dept_filter(depts)
     if args.get("dish_groups"):
         filters["DishGroup"] = {"filterType": "IncludeValues", "values": list(args["dish_groups"])}
-    rows = await ctx.iiko.olap("SALES", [field_name], aggs, d1, d2, filters)
+    rows = await ctx.iiko.olap("SALES", fields, aggs, d1, d2, filters)
+
+    def key(r: dict) -> tuple:
+        return tuple(r.get(f) for f in fields)
+
+    prev_rows: dict[tuple, dict] = {}
+    p1 = p2 = None
+    if args.get("compare_previous"):
+        p1, p2 = _prev_period(d1, d2)
+        prev_rows = {key(r): r for r in await ctx.iiko.olap("SALES", fields, aggs, p1, p2, filters)}
 
     total_rev = sum(_num(r.get(REVENUE)) for r in rows)
     items = []
     for r in rows:
         m = _metrics(r, order_level)
         m["доля_выручки_%"] = _div(_num(r.get(REVENUE)) * 100, total_rev)
-        items.append({by: r.get(field_name), **m})
-    sort_key = {"revenue": "выручка_со_скидкой", "qty": "блюд_шт", "checks": "чеков"}.get(
-        args.get("sort_by", "revenue"), "выручка_со_скидкой")
-    if by in ("hour", "day", "weekday"):
-        items.sort(key=lambda x: str(x[by]))
+        item = {k: r.get(f) for k, f in zip(keys, fields)}
+        item.update(m)
+        if p1:
+            pr = prev_rows.get(key(r), {})
+            item["выручка_прошлый_период"] = _r(_num(pr.get(REVENUE)))
+            item["блюд_шт_прошлый_период"] = _r(_num(pr.get(QTY)))
+            item["изменение_выручки_%"] = _pct_change(_num(r.get(REVENUE)), _num(pr.get(REVENUE)))
+        items.append(item)
+    if p1:  # позиции, которые продавались раньше, а сейчас — нет
+        current = {key(r) for r in rows}
+        for k, pr in prev_rows.items():
+            if k not in current:
+                items.append({**dict(zip(keys, k)), "выручка_со_скидкой": 0.0, "блюд_шт": 0.0, "чеков": 0,
+                              "выручка_прошлый_период": _r(_num(pr.get(REVENUE))),
+                              "блюд_шт_прошлый_период": _r(_num(pr.get(QTY))),
+                              "изменение_выручки_%": -100.0})
+    sort_key = {"revenue": "выручка_со_скидкой", "qty": "блюд_шт", "checks": "чеков",
+                "change": "изменение_выручки_%"}.get(args.get("sort_by", "revenue"), "выручка_со_скидкой")
+    if by in ("hour", "day", "weekday") and not args.get("sort_by"):
+        items.sort(key=lambda x: tuple(str(x.get(k)) for k in keys))
     else:
-        items.sort(key=lambda x: x[sort_key] or 0, reverse=not args.get("ascending", False))
+        items.sort(key=lambda x: x.get(sort_key) if x.get(sort_key) is not None else 0,
+                   reverse=not args.get("ascending", False))
     limit = max(1, min(int(args.get("limit", 30)), 300))
     result = {
-        "source": f"iiko OLAP: продажи (SALES) в разрезе {field_name}",
+        "source": f"iiko OLAP: продажи (SALES) в разрезе {' × '.join(fields)}",
         "период": f"{d1} — {d2}",
         "подразделения": depts or "все",
         "всего_строк": len(items),
         "показано_строк": min(limit, len(items)),
         "итого_по_всем_строкам": _metrics(_sum_rows(rows, aggs), order_level),
         "строки": items[:limit],
+        FULL_KEY: {"строки": items},
     }
+    if p1:
+        prev_tot = _sum_rows(list(prev_rows.values()), aggs)
+        result["сравнение_с"] = f"{p1} — {p2}"
+        result["итого_прошлый_период"] = _metrics(prev_tot, order_level)
     if not order_level:
         result["примечание_чеки"] = "«чеков» в строке = число чеков, где была эта позиция"
     if missing:
         result["примечание"] = f"На этом сервере iiko нет полей: {', '.join(missing)}"
     return result
+
+
+async def menu_abc(ctx: ToolContext, args: dict) -> dict:
+    """ABC-анализ меню: A — первые 80% показателя, B — следующие 15%, C — последние 5%."""
+    d1, d2 = _period(args)
+    depts = resolve_departments(ctx, args.get("departments"))
+    aggs, missing = await _available(ctx, "SALES", [REVENUE, QTY, COST])
+    filters = _dept_filter(depts)
+    if args.get("dish_groups"):
+        filters["DishGroup"] = {"filterType": "IncludeValues", "values": list(args["dish_groups"])}
+    rows = await ctx.iiko.olap("SALES", [GROUPINGS["dish"], GROUPINGS["dish_group"]], aggs, d1, d2, filters)
+    has_cost = COST in aggs
+    items = []
+    for r in rows:
+        rev, qty = _num(r.get(REVENUE)), _num(r.get(QTY))
+        it = {"блюдо": r.get("DishName"), "группа": r.get("DishGroup"), "выручка": _r(rev), "продано_шт": _r(qty)}
+        if has_cost:
+            cost = _num(r.get(COST))
+            it["себестоимость"] = _r(cost)
+            it["валовая_прибыль"] = _r(rev - cost)
+            it["фудкост_%"] = _div(cost * 100, rev)
+        items.append(it)
+
+    def classify(metric: str, label: str) -> None:
+        total = sum(max(i[metric], 0) for i in items)
+        acc = 0.0
+        for i in sorted(items, key=lambda x: x[metric], reverse=True):
+            share = max(i[metric], 0) / total * 100 if total else 0
+            i[f"доля_{metric}_%"] = _r(share)
+            i[label] = "A" if acc < 80 else "B" if acc < 95 else "C"
+            acc += share
+
+    classify("выручка", "ABC_выручка")
+    classify("продано_шт", "ABC_количество")
+    if has_cost:
+        classify("валовая_прибыль", "ABC_прибыль")
+    for i in items:
+        i["класс"] = i["ABC_выручка"] + i["ABC_количество"] + (i.get("ABC_прибыль") or "")
+    items.sort(key=lambda x: x["выручка"], reverse=True)
+    counts: dict[str, int] = {}
+    for i in items:
+        counts[i["класс"]] = counts.get(i["класс"], 0) + 1
+    limit = max(1, min(int(args.get("limit", 60)), 300))
+    return {
+        "source": "iiko OLAP: продажи (SALES) по блюдам, ABC-анализ",
+        "период": f"{d1} — {d2}",
+        "подразделения": depts or "все",
+        "метод": "A — блюда, дающие первые 80% показателя, B — следующие 15%, C — последние 5%. "
+                 "Класс: буквы по выручке, количеству" + (", прибыли" if has_cost else ""),
+        "блюд_по_классам": dict(sorted(counts.items())),
+        "всего_блюд": len(items),
+        "показано": min(limit, len(items)),
+        "блюда": items[:limit],
+        "худшие_CC": [i["блюдо"] for i in items if i["класс"].startswith("CC")][:40],
+        FULL_KEY: {"блюда": items},
+        **({"примечание": f"На этом сервере iiko нет полей: {', '.join(missing)}"} if missing else {}),
+    }
+
+
+async def deleted_items(ctx: ToolContext, args: dict) -> dict:
+    """Удалённые блюда и заказы (со списанием и без) — для контроля персонала."""
+    d1, d2 = _period(args)
+    depts = resolve_departments(ctx, args.get("departments"))
+    by = args.get("group_by", "waiter")
+    if by not in GROUPINGS:
+        raise ToolInputError(f"group_by: {', '.join(GROUPINGS)}")
+    cols = await ctx.iiko.olap_columns("SALES")
+    if "DeletedWithWriteoff" not in cols:
+        raise ToolInputError("На этом сервере iiko нет поля DeletedWithWriteoff — удаления не посчитать")
+    aggs, _ = await _available(ctx, "SALES", [GROSS, QTY])
+    filters = {
+        **_dept_filter(depts),
+        "DeletedWithWriteoff": {"filterType": "IncludeValues",
+                                "values": ["DELETED_WITH_WRITEOFF", "DELETED_WITHOUT_WRITEOFF"]},
+    }
+    if "OrderDeleted" in cols:
+        filters["OrderDeleted"] = {"filterType": "IncludeValues", "values": ["NOT_DELETED", "DELETED"]}
+    rows = await ctx.iiko.olap("SALES", [GROUPINGS[by], "DeletedWithWriteoff"], aggs, d1, d2, filters)
+    items = [{by: r.get(GROUPINGS[by]), "тип_удаления": r.get("DeletedWithWriteoff"),
+              "сумма": _r(_num(r.get(GROSS))), "шт": _r(_num(r.get(QTY)))} for r in rows]
+    items.sort(key=lambda x: x["сумма"], reverse=True)
+    return {
+        "source": "iiko OLAP: продажи (SALES), только удалённые позиции",
+        "период": f"{d1} — {d2}",
+        "подразделения": depts or "все",
+        "итого_сумма": _r(sum(i["сумма"] for i in items)),
+        "итого_шт": _r(sum(i["шт"] for i in items)),
+        "строки": items[:100],
+        FULL_KEY: {"строки": items},
+    }
 
 
 async def waiter_performance(ctx: ToolContext, args: dict) -> dict:
@@ -337,6 +502,7 @@ async def olap_report(ctx: ToolContext, args: dict) -> dict:
         "показано_строк": min(limit, len(rows)),
         "суммы_по_всем_строкам": {f: _r(v) for f, v in _sum_rows(rows, aggs).items()},
         "строки": rows[:limit],
+        FULL_KEY: {"строки": rows},
         "внимание": "Суммы средних/процентных полей по строкам не имеют смысла",
     }
 
@@ -388,7 +554,8 @@ async def list_employees(ctx: ToolContext, args: dict) -> dict:
             continue
         out.append(item)
     out.sort(key=lambda x: str(x.get("name", "")))
-    return {"source": "iiko: employees + employees/roles", "всего": len(out), "сотрудники": out[:300]}
+    return {"source": "iiko: employees + employees/roles", "всего": len(out), "сотрудники": out[:300],
+            FULL_KEY: {"сотрудники": out}}
 
 
 async def list_products(ctx: ToolContext, args: dict) -> dict:
@@ -414,7 +581,7 @@ async def list_products(ctx: ToolContext, args: dict) -> dict:
     out.sort(key=lambda x: str(x.get("name", "")))
     limit = max(1, min(int(args.get("limit", 100)), 500))
     return {"source": "iiko: номенклатура (v2/entities/products)", "всего": len(out),
-            "показано": min(limit, len(out)), "товары": out[:limit]}
+            "показано": min(limit, len(out)), "товары": out[:limit], FULL_KEY: {"товары": out}}
 
 
 async def store_balances(ctx: ToolContext, args: dict) -> dict:
@@ -443,7 +610,7 @@ async def store_balances(ctx: ToolContext, args: dict) -> dict:
     limit = max(1, min(int(args.get("limit", 100)), 500))
     return {"source": "iiko: v2/reports/balance/stores", "на_момент": ts, "всего": len(out),
             "сумма_по_всем": _r(sum(x["сумма"] for x in out)), "показано": min(limit, len(out)),
-            "остатки": out[:limit]}
+            "остатки": out[:limit], FULL_KEY: {"остатки": out}}
 
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -476,6 +643,43 @@ async def calculate(ctx: ToolContext, args: dict) -> dict:
         raise ToolInputError("Не удалось разобрать выражение")
 
 
+async def export_to_google_sheets(ctx: ToolContext, args: dict) -> dict:
+    from .outputs import result_tables
+    if ctx.sheets is None or not ctx.sheets.configured:
+        raise ToolInputError("Google Таблицы не настроены на этом боте — сообщи пользователю")
+    ids = list(args.get("result_ids") or [])
+    if not ids:
+        raise ToolInputError("Укажи result_ids — какие результаты выгрузить")
+    blocks = []
+    for rid in ids:
+        data = ctx.store.get(rid)
+        blocks.append((f"{rid}: {data.get('source', '')}, {data.get('период', data.get('на_момент', ''))}",
+                       result_tables(data)))
+    title = str(args.get("title") or "Отчёт iiko")[:90]
+    url = await ctx.sheets.export(title, blocks)
+    ctx.links.append(f"📄 Google Таблица «{title}»: {url}")
+    return {"готово": True, "ссылка": url, "выгружено": ids,
+            "примечание": "Ссылка будет приложена к ответу автоматически"}
+
+
+async def make_chart(ctx: ToolContext, args: dict) -> dict:
+    from .outputs import find_table, render_chart
+    data = ctx.store.get(str(args.get("result_id", "")))
+    name, rows = find_table(data, args.get("table"))
+    values = list(args.get("value_fields") or [])
+    try:
+        png = render_chart(rows, str(args.get("label_field", "")), values,
+                           title=str(args.get("title") or data.get("source", "")),
+                           kind=args.get("kind", "auto"), top=int(args.get("top", 15)),
+                           series_names=args.get("series_names"))
+    except ValueError as e:
+        raise ToolInputError(str(e))
+    caption = f"{args.get('title') or ''}\n{data.get('период', '')} · {', '.join(map(str, data.get('подразделения') or [])) if isinstance(data.get('подразделения'), list) else data.get('подразделения', '')}".strip()
+    ctx.attachments.append(Attachment("photo", png, caption[:1000]))
+    return {"готово": True, "таблица": name, "строк": len(rows),
+            "примечание": "График будет отправлен пользователю вместе с ответом"}
+
+
 # ---------------------------------------------------------------- schemas
 _PERIOD = {
     "date_from": {"type": "string", "description": "Начало периода, ГГГГ-ММ-ДД (включительно)"},
@@ -502,12 +706,14 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
     }, sales_summary),
     ({
         "name": "sales_breakdown",
-        "description": "Продажи за период в одном разрезе: dish (блюда), dish_group, dish_category, waiter, cashier, hour, weekday, day, pay_type (типы оплат), order_type, department, discount_type. Возвращает строки с выручкой, количеством, чеками, долей выручки и итог по всем строкам. Для топов/антитопов блюд, продаж по часам, по дням, по оплатам и т.п.",
+        "description": "Продажи за период в разрезе (можно двух уровней: group_by и group_by2, например waiter × dish_group или department × dish_category). Разрезы: dish, dish_group, dish_category, waiter, cashier, hour, weekday, day, pay_type, order_type, department, discount_type. Строки с выручкой, количеством, чеками, долей выручки и итог. compare_previous=true добавляет к каждой строке прошлый период такой же длины и изменение % (рост/падение блюд, официантов и т.д.).",
         "input_schema": {"type": "object", "properties": {
             **_PERIOD, **_DEPTS,
             "group_by": {"type": "string", "enum": list(GROUPINGS)},
+            "group_by2": {"type": "string", "enum": list(GROUPINGS)},
             "dish_groups": {"type": "array", "items": {"type": "string"}, "description": "Фильтр по группам блюд (как в iiko)"},
-            "sort_by": {"type": "string", "enum": ["revenue", "qty", "checks"]},
+            "compare_previous": {"type": "boolean"},
+            "sort_by": {"type": "string", "enum": ["revenue", "qty", "checks", "change"]},
             "ascending": {"type": "boolean", "description": "true = сначала худшие (антитоп)"},
             "limit": {"type": "integer", "description": "Сколько строк вернуть (по умолчанию 30)"},
         }, "required": ["date_from", "date_to", "group_by"]},
@@ -570,6 +776,45 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
         }},
     }, store_balances),
     ({
+        "name": "menu_abc",
+        "description": "ABC-анализ меню за период: классы A/B/C по выручке, количеству и валовой прибыли (если в iiko есть себестоимость), фудкост по блюдам, список худших позиций. Для вопросов «что убрать из меню», «какие блюда тянут выручку».",
+        "input_schema": {"type": "object", "properties": {
+            **_PERIOD, **_DEPTS,
+            "dish_groups": {"type": "array", "items": {"type": "string"}},
+            "limit": {"type": "integer"},
+        }, "required": ["date_from", "date_to"]},
+    }, menu_abc),
+    ({
+        "name": "deleted_items",
+        "description": "Удалённые после заказа блюда (со списанием и без) — суммы и количество в разрезе официанта, кассира, блюда и т.д. Для контроля злоупотреблений.",
+        "input_schema": {"type": "object", "properties": {
+            **_PERIOD, **_DEPTS,
+            "group_by": {"type": "string", "enum": list(GROUPINGS)},
+        }, "required": ["date_from", "date_to"]},
+    }, deleted_items),
+    ({
+        "name": "export_to_google_sheets",
+        "description": "Выгружает в Google Таблицу результаты ранее выполненных запросов (по их result_id) — полностью, со всеми строками. Цифры берутся прямо из iiko, не из твоего текста. Используй, когда пользователь просит таблицу/отчёт в Google, или для больших списков.",
+        "input_schema": {"type": "object", "properties": {
+            "result_ids": {"type": "array", "items": {"type": "string"}, "description": "Например [\"R1\", \"R3\"]"},
+            "title": {"type": "string", "description": "Название отчёта"},
+        }, "required": ["result_ids", "title"]},
+    }, export_to_google_sheets),
+    ({
+        "name": "make_chart",
+        "description": "Рисует график по результату запроса (result_id) и отправляет пользователю картинкой. label_field — поле подписей (например dish, waiter, day, hour), value_fields — 1 или 2 числовых поля одного масштаба (например выручка_со_скидкой и выручка_прошлый_период). Названия полей бери из строк результата.",
+        "input_schema": {"type": "object", "properties": {
+            "result_id": {"type": "string"},
+            "table": {"type": "string", "description": "Имя таблицы в результате (по умолчанию самая большая)"},
+            "label_field": {"type": "string"},
+            "value_fields": {"type": "array", "items": {"type": "string"}},
+            "series_names": {"type": "array", "items": {"type": "string"}, "description": "Подписи серий в легенде"},
+            "kind": {"type": "string", "enum": ["auto", "bar", "line"]},
+            "title": {"type": "string"},
+            "top": {"type": "integer", "description": "Сколько строк показать для столбцов (по умолчанию 15)"},
+        }, "required": ["result_id", "label_field", "value_fields", "title"]},
+    }, make_chart),
+    ({
         "name": "calculate",
         "description": "Калькулятор. Любую арифметику (разницы, доли, проценты, суммы нескольких чисел) делай только через него, подставляя числа из ответов iiko.",
         "input_schema": {"type": "object", "properties": {
@@ -580,7 +825,7 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
 
 TOOLS = [spec for spec, _ in TOOL_SPECS]
 _HANDLERS = {spec["name"]: fn for spec, fn in TOOL_SPECS}
-DATA_TOOLS = {n for n in _HANDLERS if n != "calculate"}
+DATA_TOOLS = {n for n in _HANDLERS if n not in ("calculate", "export_to_google_sheets", "make_chart")}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
@@ -595,10 +840,15 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
         return f"ОШИБКА: {e}", True
     except Exception as e:  # сеть, неожиданный формат ответа
         ctx.runs.append(ToolRun(name, args, False, f"{type(e).__name__}: {e}"))
-        return f"ОШИБКА при обращении к iiko: {type(e).__name__}: {e}", True
+        return f"ОШИБКА: {type(e).__name__}: {e}", True
+    full = data.pop(FULL_KEY, None) if isinstance(data, dict) else None
+    if name in DATA_TOOLS and isinstance(data, dict):
+        stored = {**data, **(full or {})}
+        rid = ctx.store.add(stored)
+        data = {"result_id": rid, **data}
     text = json.dumps(data, ensure_ascii=False, default=str)
     if len(text) > MAX_RESULT_CHARS:
-        text = text[:MAX_RESULT_CHARS] + ' …[ОБРЕЗАНО: данных больше — уточни фильтр или уменьши limit]'
+        text = text[:MAX_RESULT_CHARS] + ' …[ОБРЕЗАНО: полные данные доступны для выгрузки по result_id; уточни фильтр или уменьши limit]'
     summary = data.get("source", name) if isinstance(data, dict) else name
     if isinstance(data, dict) and "период" in data:
         summary += f", {data['период']}"

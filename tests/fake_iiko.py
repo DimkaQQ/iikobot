@@ -79,7 +79,19 @@ class FakeIiko:
                      "UniqOrderId.OrdersCount": 30, "GuestNum": 50, "DiscountSum": 1000},
                     {"OrderWaiter.Name": "Петров Олег", "DishDiscountSumInt": 40000, "DishAmountInt": 160,
                      "UniqOrderId.OrdersCount": 20, "GuestNum": 30, "DiscountSum": 0}]
+        if gb == ["DishName", "DishGroup"]:
+            return [{"DishName": n, "DishGroup": g, "DishDiscountSumInt": rv, "DishAmountInt": q}
+                    for n, g, rv, q in [("Стейк", "Горячее", 70000, 35), ("Борщ", "Супы", 20000, 100),
+                                        ("Морс", "Напитки", 6000, 120), ("Салат", "Салаты", 3000, 10),
+                                        ("Тартар", "Горячее", 1000, 2)]]
+        if gb == ["OrderWaiter.Name", "DeletedWithWriteoff"]:
+            assert "DELETED_WITH_WRITEOFF" in body["filters"]["DeletedWithWriteoff"]["values"]
+            return [{"OrderWaiter.Name": "Петров Олег", "DeletedWithWriteoff": "DELETED_WITHOUT_WRITEOFF",
+                     "DishSumInt": 4500, "DishAmountInt": 3}]
         if gb == ["DishName"]:
+            if k < 1:  # прошлый период: борщ продавался так же, был ещё «Окрошка»
+                return [{"DishName": "Борщ", "DishDiscountSumInt": 30000, "DishAmountInt": 100, "UniqOrderId.OrdersCount": 90},
+                        {"DishName": "Окрошка", "DishDiscountSumInt": 5000, "DishAmountInt": 20, "UniqOrderId.OrdersCount": 20}]
             return [{"DishName": "Борщ", "DishDiscountSumInt": 30000, "DishAmountInt": 100, "UniqOrderId.OrdersCount": 90},
                     {"DishName": "Стейк", "DishDiscountSumInt": 70000, "DishAmountInt": 35, "UniqOrderId.OrdersCount": 35}]
         return []

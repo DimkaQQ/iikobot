@@ -12,7 +12,7 @@ import anthropic
 from .config import OrgConfig
 from .iiko_client import IikoClient
 from .prompts import SYSTEM_PROMPT
-from .tools import DATA_TOOLS, TOOLS, ToolContext, ToolRun, run_tool
+from .tools import DATA_TOOLS, TOOLS, Attachment, ResultStore, ToolContext, ToolRun, run_tool
 
 log = logging.getLogger(__name__)
 
@@ -26,12 +26,14 @@ BETAS = ["server-side-fallback-2026-07-01"]
 class Answer:
     text: str
     runs: list[ToolRun]
+    attachments: list[Attachment] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
 
     def sources_footer(self) -> str:
         """Перечень реально выполненных запросов к iiko — формируется кодом, не моделью."""
         ok = [r for r in self.runs if r.ok and r.name in DATA_TOOLS]
         failed = [r for r in self.runs if not r.ok]
-        lines = []
+        lines = list(self.links)
         if ok:
             lines.append("📊 Данные из iiko: " + "; ".join(dict.fromkeys(r.summary for r in ok)))
         if failed:
@@ -44,6 +46,7 @@ class Conversation:
     messages: list[dict[str, Any]] = field(default_factory=list)
     turns: int = 0
     data_fetched: bool = False
+    store: ResultStore = field(default_factory=ResultStore)
 
     def reset(self) -> None:
         self.messages.clear()
@@ -53,8 +56,9 @@ class Conversation:
 
 class Assistant:
     def __init__(self, iiko: IikoClient, org: OrgConfig, model: str = "claude-opus-5-5",
-                 client: anthropic.AsyncAnthropic | None = None):
+                 client: anthropic.AsyncAnthropic | None = None, sheets: Any = None):
         self.iiko = iiko
+        self.sheets = sheets
         self.org = org
         self.model = model
         self.client = client or anthropic.AsyncAnthropic()
@@ -66,10 +70,12 @@ class Assistant:
         today = today or date.today()
         conv.messages.append({
             "role": "user",
-            "content": f"[Сегодня {today.isoformat()}, {WEEKDAYS[today.weekday()]}]\n{question}",
+            "content": (f"[Сегодня {today.isoformat()}, {WEEKDAYS[today.weekday()]}. Google Таблицы: "
+                        f"{'подключены' if self.sheets is not None and self.sheets.configured else 'не подключены'}]\n"
+                        f"{question}"),
         })
         conv.turns += 1
-        ctx = ToolContext(iiko=self.iiko, org=self.org)
+        ctx = ToolContext(iiko=self.iiko, org=self.org, store=conv.store, sheets=self.sheets)
 
         for _ in range(MAX_STEPS):
             resp = await self.client.beta.messages.create(
@@ -89,7 +95,8 @@ class Assistant:
 
             if resp.stop_reason == "refusal":
                 conv.reset()
-                return Answer("Модель отказалась отвечать на этот запрос. Переформулируйте вопрос.", ctx.runs)
+                return Answer("Модель отказалась отвечать на этот запрос. Переформулируйте вопрос.", ctx.runs,
+                              ctx.attachments, ctx.links)
             if resp.stop_reason == "pause_turn":
                 continue
             tool_uses = [b for b in resp.content if b.type == "tool_use"]
@@ -98,7 +105,7 @@ class Assistant:
                 if resp.stop_reason == "max_tokens":
                     text += "\n\n(ответ обрезан по длине)"
                 conv.data_fetched |= any(r.ok and r.name in DATA_TOOLS for r in ctx.runs)
-                return Answer(self._guard(text, ctx, conv), ctx.runs)
+                return Answer(self._guard(text, ctx, conv), ctx.runs, ctx.attachments, ctx.links)
 
             results = []
             for tu in tool_uses:
@@ -110,7 +117,7 @@ class Assistant:
 
         conv.reset()
         return Answer("Не удалось получить ответ за разумное число шагов. Уточните вопрос "
-                      "(период, ресторан, показатель).", ctx.runs)
+                      "(период, ресторан, показатель).", ctx.runs, ctx.attachments, ctx.links)
 
     @staticmethod
     def _guard(text: str, ctx: ToolContext, conv: Conversation) -> str:
