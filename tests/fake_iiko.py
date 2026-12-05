@@ -1,0 +1,90 @@
+"""Поддельный сервер iiko для тестов (httpx.MockTransport)."""
+import hashlib
+import json
+
+import httpx
+
+DEPARTMENTS_XML = """<corporateItemDtos>
+<corporateItemDto><id>d1</id><parentId>j1</parentId><code>1</code><name>Ресторан А</name><type>DEPARTMENT</type></corporateItemDto>
+<corporateItemDto><id>d2</id><parentId>j1</parentId><code>2</code><name>Ресторан Б</name><type>DEPARTMENT</type></corporateItemDto>
+<corporateItemDto><id>d3</id><parentId>j2</parentId><code>3</code><name>Чужой ресторан</name><type>DEPARTMENT</type></corporateItemDto>
+</corporateItemDtos>"""
+
+EMPLOYEES_XML = """<employees>
+<employee><id>e1</id><code>101</code><name>Иванова Анна</name><mainRoleCode>WTR</mainRoleCode><departmentCodes>1</departmentCodes><deleted>false</deleted><pinCode>1234</pinCode></employee>
+<employee><id>e2</id><code>102</code><name>Петров Олег</name><mainRoleCode>CK</mainRoleCode><departmentCodes>2</departmentCodes><deleted>false</deleted></employee>
+<employee><id>e3</id><code>103</code><name>Сидоров Иван</name><mainRoleCode>WTR</mainRoleCode><departmentCodes>3</departmentCodes><deleted>false</deleted></employee>
+<employee><id>e4</id><code>104</code><name>Уволенный</name><mainRoleCode>WTR</mainRoleCode><departmentCodes>1</departmentCodes><deleted>true</deleted></employee>
+</employees>"""
+
+ROLES_XML = """<roles><role><id>r1</id><code>WTR</code><name>Официант</name></role><role><id>r2</id><code>CK</code><name>Повар</name></role></roles>"""
+
+COLUMNS = {f: {"name": f, "type": "AMOUNT", "aggregationAllowed": True, "groupingAllowed": False, "filteringAllowed": True}
+           for f in ["DishDiscountSumInt", "DishSumInt", "DiscountSum", "DishAmountInt", "UniqOrderId.OrdersCount", "GuestNum"]}
+COLUMNS.update({f: {"name": f, "type": "STRING", "aggregationAllowed": False, "groupingAllowed": True, "filteringAllowed": True}
+                for f in ["Department", "DishName", "DishGroup", "DishCategory", "OrderWaiter.Name", "Cashier", "HourOpen",
+                          "DayOfWeekOpen", "OpenDate.Typed", "PayTypes", "OrderType", "OrderDeleted", "DeletedWithWriteoff"]})
+
+PASSWORD = "secret"
+
+
+class FakeIiko:
+    def __init__(self):
+        self.olap_requests = []
+        self.auth_calls = 0
+        self.expire_next = False
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/resto/api")
+        q = request.url.params
+        if path == "/auth":
+            self.auth_calls += 1
+            if q.get("pass") != hashlib.sha1(PASSWORD.encode()).hexdigest():
+                return httpx.Response(401, text="bad")
+            return httpx.Response(200, text=f"token{self.auth_calls}")
+        if path == "/logout":
+            return httpx.Response(200)
+        if self.expire_next:
+            self.expire_next = False
+            return httpx.Response(401, text="expired")
+        if not q.get("key", "").startswith("token"):
+            return httpx.Response(401)
+        if path == "/corporation/departments":
+            return httpx.Response(200, text=DEPARTMENTS_XML)
+        if path == "/employees":
+            return httpx.Response(200, text=EMPLOYEES_XML)
+        if path == "/employees/roles":
+            return httpx.Response(200, text=ROLES_XML)
+        if path == "/v2/reports/olap/columns":
+            return httpx.Response(200, json=COLUMNS)
+        if path == "/v2/reports/olap":
+            body = json.loads(request.content)
+            self.olap_requests.append(body)
+            return httpx.Response(200, json={"data": self.olap_data(body)})
+        return httpx.Response(404, text="not found")
+
+    def olap_data(self, body):
+        period = body["filters"]["OpenDate.Typed"]["from"][:10]
+        k = 1.0 if period >= "2026-12-01" else 0.5   # «предыдущий период» вдвое меньше
+        deps = body["filters"].get("Department", {}).get("values", ["Ресторан А", "Ресторан Б"])
+        gb = body["groupByRowFields"]
+        if gb == ["Department"]:
+            return [{"Department": d, "DishDiscountSumInt": 100000 * k, "DishSumInt": 110000 * k,
+                     "DiscountSum": 10000 * k, "DishAmountInt": 400 * k, "UniqOrderId.OrdersCount": 50 * k,
+                     "GuestNum": 80 * k} for d in deps]
+        if gb == ["OrderWaiter.Name"]:
+            if "DishGroup" in body["filters"]:
+                return [{"OrderWaiter.Name": "Иванова Анна", "DishDiscountSumInt": 15000, "DishAmountInt": 30}]
+            return [{"OrderWaiter.Name": "Иванова Анна", "DishDiscountSumInt": 60000, "DishAmountInt": 240,
+                     "UniqOrderId.OrdersCount": 30, "GuestNum": 50, "DiscountSum": 1000},
+                    {"OrderWaiter.Name": "Петров Олег", "DishDiscountSumInt": 40000, "DishAmountInt": 160,
+                     "UniqOrderId.OrdersCount": 20, "GuestNum": 30, "DiscountSum": 0}]
+        if gb == ["DishName"]:
+            return [{"DishName": "Борщ", "DishDiscountSumInt": 30000, "DishAmountInt": 100, "UniqOrderId.OrdersCount": 90},
+                    {"DishName": "Стейк", "DishDiscountSumInt": 70000, "DishAmountInt": 35, "UniqOrderId.OrdersCount": 35}]
+        return []
+
+    def client(self, **kw):
+        from iikobot.iiko_client import IikoClient
+        return IikoClient("https://fake.iiko.it", "api", kw.get("password", PASSWORD),
+                          transport=httpx.MockTransport(self.handler))

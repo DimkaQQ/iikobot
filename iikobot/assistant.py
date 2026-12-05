@@ -1,0 +1,122 @@
+"""Цикл «вопрос → Claude выбирает отчёты iiko → код их выполняет → Claude отвечает по результатам»."""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+import anthropic
+
+from .config import OrgConfig
+from .iiko_client import IikoClient
+from .prompts import SYSTEM_PROMPT
+from .tools import DATA_TOOLS, TOOLS, ToolContext, ToolRun, run_tool
+
+log = logging.getLogger(__name__)
+
+WEEKDAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+MAX_STEPS = 15          # максимум обращений к Claude на один вопрос
+MAX_HISTORY_TURNS = 8   # после стольких вопросов разговор начинается заново (экономия токенов)
+BETAS = ["server-side-fallback-2026-07-01"]
+
+
+@dataclass
+class Answer:
+    text: str
+    runs: list[ToolRun]
+
+    def sources_footer(self) -> str:
+        """Перечень реально выполненных запросов к iiko — формируется кодом, не моделью."""
+        ok = [r for r in self.runs if r.ok and r.name in DATA_TOOLS]
+        failed = [r for r in self.runs if not r.ok]
+        lines = []
+        if ok:
+            lines.append("📊 Данные из iiko: " + "; ".join(dict.fromkeys(r.summary for r in ok)))
+        if failed:
+            lines.append("⚠️ Ошибки запросов: " + "; ".join(f"{r.name}: {r.summary[:150]}" for r in failed))
+        return "\n".join(lines)
+
+
+@dataclass
+class Conversation:
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    turns: int = 0
+    data_fetched: bool = False
+
+    def reset(self) -> None:
+        self.messages.clear()
+        self.turns = 0
+        self.data_fetched = False
+
+
+class Assistant:
+    def __init__(self, iiko: IikoClient, org: OrgConfig, model: str = "claude-opus-5-5",
+                 client: anthropic.AsyncAnthropic | None = None):
+        self.iiko = iiko
+        self.org = org
+        self.model = model
+        self.client = client or anthropic.AsyncAnthropic()
+        self.system = SYSTEM_PROMPT.format(org=org.describe())
+
+    async def ask(self, conv: Conversation, question: str, today: date | None = None) -> Answer:
+        if conv.turns >= MAX_HISTORY_TURNS:
+            conv.reset()
+        today = today or date.today()
+        conv.messages.append({
+            "role": "user",
+            "content": f"[Сегодня {today.isoformat()}, {WEEKDAYS[today.weekday()]}]\n{question}",
+        })
+        conv.turns += 1
+        ctx = ToolContext(iiko=self.iiko, org=self.org)
+
+        for _ in range(MAX_STEPS):
+            resp = await self.client.beta.messages.create(
+                model=self.model,
+                max_tokens=16000,
+                system=self.system,
+                tools=TOOLS,
+                messages=conv.messages,
+                thinking={"type": "adaptive"},
+                output_config={"effort": "high"},
+                cache_control={"type": "ephemeral"},
+                betas=BETAS,
+                fallbacks="default",
+            )
+            # История только дополняется (без правок) — так требует сохранённое мышление модели.
+            conv.messages.append({"role": "assistant", "content": resp.content})
+
+            if resp.stop_reason == "refusal":
+                conv.reset()
+                return Answer("Модель отказалась отвечать на этот запрос. Переформулируйте вопрос.", ctx.runs)
+            if resp.stop_reason == "pause_turn":
+                continue
+            tool_uses = [b for b in resp.content if b.type == "tool_use"]
+            if resp.stop_reason != "tool_use" or not tool_uses:
+                text = "\n".join(b.text for b in resp.content if b.type == "text").strip()
+                if resp.stop_reason == "max_tokens":
+                    text += "\n\n(ответ обрезан по длине)"
+                conv.data_fetched |= any(r.ok and r.name in DATA_TOOLS for r in ctx.runs)
+                return Answer(self._guard(text, ctx, conv), ctx.runs)
+
+            results = []
+            for tu in tool_uses:
+                log.info("tool %s %s", tu.name, tu.input)
+                content, is_error = await run_tool(ctx, tu.name, tu.input if isinstance(tu.input, dict) else {})
+                results.append({"type": "tool_result", "tool_use_id": tu.id,
+                                "content": content, "is_error": is_error})
+            conv.messages.append({"role": "user", "content": results})
+
+        conv.reset()
+        return Answer("Не удалось получить ответ за разумное число шагов. Уточните вопрос "
+                      "(период, ресторан, показатель).", ctx.runs)
+
+    @staticmethod
+    def _guard(text: str, ctx: ToolContext, conv: Conversation) -> str:
+        """Последняя страховка: цифры в ответе без единого успешного запроса к iiko — помечаем."""
+        has_data = conv.data_fetched or any(r.ok and r.name in DATA_TOOLS for r in ctx.runs)
+        if not has_data and re.search(r"\d{3,}|\d+[.,]\d+", text):
+            text += ("\n\n⚠️ Внимание: для этого ответа данные из iiko не запрашивались — "
+                     "цифры выше не подтверждены системой.")
+        return text

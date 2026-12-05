@@ -1,0 +1,97 @@
+"""Настройки: секреты из .env, структура организации из org.toml."""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+@dataclass
+class OrgConfig:
+    role: str = "Управляющий рестораном"
+    restaurant: str = ""
+    chain_name: str = ""
+    chain_head: str = ""
+    chain_departments: list[str] = field(default_factory=list)
+    group_name: str = ""
+    allowed_departments: list[str] = field(default_factory=list)
+    upsell_groups: list[str] = field(default_factory=list)
+    currency: str = "₽"
+
+    @classmethod
+    def load(cls, path: str | Path) -> "OrgConfig":
+        p = Path(path)
+        if not p.exists():
+            return cls()
+        data = tomllib.loads(p.read_text(encoding="utf-8"))
+        me, chain = data.get("me", {}), data.get("chain", {})
+        return cls(
+            role=me.get("role", cls.role),
+            restaurant=me.get("restaurant", ""),
+            chain_name=chain.get("name", ""),
+            chain_head=chain.get("head", ""),
+            chain_departments=list(chain.get("departments", [])),
+            group_name=data.get("group", {}).get("name", ""),
+            allowed_departments=list(data.get("access", {}).get("allowed_departments", [])),
+            upsell_groups=list(data.get("analysis", {}).get("upsell_groups", [])),
+            currency=me.get("currency", "₽"),
+        )
+
+    def describe(self) -> str:
+        lines = [f"Пользователь: {self.role}. Валюта: {self.currency}."]
+        if self.restaurant:
+            lines.append(f"Его ресторан (подразделение в iiko): «{self.restaurant}». По умолчанию отвечай по нему.")
+        if self.chain_departments:
+            lines.append(
+                f"Ресторан входит в сеть «{self.chain_name}» из подразделений: "
+                + ", ".join(f"«{d}»" for d in self.chain_departments)
+                + f". Начальник пользователя — {self.chain_head or 'руководитель сети'}; отчёты для него — по этой сети."
+            )
+        if self.group_name:
+            lines.append(
+                f"Сеть входит в большую группу «{self.group_name}». Остальные рестораны группы — не наша сеть."
+            )
+        if self.allowed_departments:
+            lines.append(
+                "Доступ разрешён только к подразделениям: "
+                + ", ".join(f"«{d}»" for d in self.allowed_departments)
+                + ". Данные других подразделений не запрашивай."
+            )
+        if self.upsell_groups:
+            lines.append(
+                "Группы блюд, которые считаются допродажами: "
+                + ", ".join(f"«{g}»" for g in self.upsell_groups) + "."
+            )
+        return "\n".join(lines)
+
+
+@dataclass
+class Settings:
+    iiko_url: str
+    iiko_login: str
+    iiko_password: str
+    iiko_verify_ssl: bool
+    claude_model: str
+    telegram_token: str
+    telegram_allowed_users: set[int]
+    org: OrgConfig
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv()
+        allowed = {
+            int(x) for x in os.getenv("TELEGRAM_ALLOWED_USERS", "").replace(" ", "").split(",") if x
+        }
+        return cls(
+            iiko_url=os.environ.get("IIKO_URL", "").rstrip("/"),
+            iiko_login=os.environ.get("IIKO_LOGIN", ""),
+            iiko_password=os.environ.get("IIKO_PASSWORD", ""),
+            iiko_verify_ssl=os.getenv("IIKO_VERIFY_SSL", "true").lower() not in ("0", "false", "no"),
+            claude_model=os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
+            telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
+            telegram_allowed_users=allowed,
+            org=OrgConfig.load(os.getenv("ORG_CONFIG", "org.toml")),
+        )
