@@ -60,3 +60,14 @@ async def test_error_reported_in_footer():
     a = Assistant(FakeIiko().client(), ORG, client=client)
     ans = await a.ask(Conversation(), "выручка чужого ресторана")
     assert "Ошибки запросов" in ans.sources_footer()
+
+
+async def test_model_and_effort_settings(monkeypatch):
+    monkeypatch.setenv("CLAUDE_EFFORT", "medium")
+    client, msgs = fake_client([text("ок")])
+    await Assistant(FakeIiko().client(), ORG, model="claude-haiku-5-5", client=client).ask(Conversation(), "привет")
+    assert msgs.calls[0]["output_config"] == {"effort": "medium"}
+    assert "fallbacks" not in msgs.calls[0] and "betas" not in msgs.calls[0]  # у Haiku нет подстраховки
+    client, msgs = fake_client([text("ок")])
+    await Assistant(FakeIiko().client(), ORG, model="claude-sonnet-5-5", client=client).ask(Conversation(), "привет")
+    assert msgs.calls[0]["fallbacks"] == "default"

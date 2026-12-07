@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -20,6 +21,9 @@ WEEKDAYS = ["понедельник", "вторник", "среда", "четв�
 MAX_STEPS = 15          # максимум обращений к Claude на один вопрос
 MAX_HISTORY_TURNS = 8   # после стольких вопросов разговор начинается заново (экономия токенов)
 BETAS = ["server-side-fallback-2026-07-01"]
+# Модели, у которых есть серверная подстраховка при отказе (fallbacks="default"); у Haiku её нет.
+FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-fable-5")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 @dataclass
@@ -64,6 +68,9 @@ class Assistant:
         self.write_guard = write_guard
         self.org = org
         self.model = model
+        self.effort = os.getenv("CLAUDE_EFFORT", "high").strip().lower()
+        if self.effort not in EFFORTS:
+            self.effort = "high"
         self.client = client or anthropic.AsyncAnthropic()
         self.system = SYSTEM_PROMPT.format(org=org.describe())
 
@@ -84,6 +91,9 @@ class Assistant:
         ctx = ToolContext(iiko=self.iiko, org=self.org, store=conv.store, sheets=self.sheets,
                           write_guard=self.write_guard)
 
+        extra: dict[str, Any] = {}
+        if self.model.startswith(FALLBACK_MODELS):
+            extra = {"betas": BETAS, "fallbacks": "default"}
         for _ in range(MAX_STEPS):
             resp = await self.client.beta.messages.create(
                 model=self.model,
@@ -92,10 +102,9 @@ class Assistant:
                 tools=TOOLS,
                 messages=conv.messages,
                 thinking={"type": "adaptive"},
-                output_config={"effort": "high"},
+                output_config={"effort": self.effort},
                 cache_control={"type": "ephemeral"},
-                betas=BETAS,
-                fallbacks="default",
+                **extra,
             )
             # История только дополняется (без правок) — так требует сохранённое мышление модели.
             conv.messages.append({"role": "assistant", "content": resp.content})
