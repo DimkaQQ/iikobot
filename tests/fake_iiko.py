@@ -28,8 +28,27 @@ COLUMNS.update({f: {"name": f, "type": "STRING", "aggregationAllowed": False, "g
 PASSWORD = "secret"
 
 
+ATTENDANCE_XML = """<?xml version="1.0" encoding="UTF-8"?><attendances>
+<attendance><id>a1</id><employeeId>e1</employeeId><roleId>r1</roleId><dateFrom>2026-12-01T10:00:00+03:00</dateFrom>
+<dateTo>2026-12-01T18:30:00+03:00</dateTo><attendanceType>W</attendanceType><departmentId>d1</departmentId><departmentName>Ресторан А</departmentName>
+<paymentDetails><regularPayedMinutes>510</regularPayedMinutes><regularPaymentSum>2550</regularPaymentSum><overtimePayedMinutes>0</overtimePayedMinutes><overtimePayedSum>0</overtimePayedSum><otherPaymentsSum>0</otherPaymentsSum></paymentDetails></attendance>
+<attendance><id>a2</id><employeeId>e1</employeeId><roleId>r1</roleId><dateFrom>2026-12-02T10:00:00+03:00</dateFrom>
+<attendanceType>W</attendanceType><departmentId>d1</departmentId><departmentName>Ресторан А</departmentName></attendance>
+</attendances>"""
+
+CASHSHIFTS = [
+    {"id": "s1", "sessionNumber": 583, "cashRegNumber": 1, "openDate": "2026-12-01T09:56:32", "closeDate": "2026-12-01T22:28:18",
+     "responsibleUser": "e1", "managerId": "e2", "payOrders": 21351, "salesCash": 9787, "salesCredit": 0, "salesCard": 11564,
+     "sumWriteoffOrders": 0, "payIn": 2000, "payOut": 0, "cashDiff": 0, "sessionStatus": "ACCEPTED"},
+    {"id": "s2", "sessionNumber": 584, "cashRegNumber": 1, "openDate": "2026-12-02T09:50:00", "closeDate": "2026-12-02T23:00:00",
+     "responsibleUser": "e1", "managerId": "e2", "payOrders": 30000, "salesCash": 10000, "salesCredit": 0, "salesCard": 20000,
+     "sumWriteoffOrders": 500, "payIn": 0, "payOut": 1000, "cashDiff": -150, "sessionStatus": "UNACCEPTED"},
+]
+
+
 class FakeIiko:
     def __init__(self):
+        self.calls = []
         self.olap_requests = []
         self.auth_calls = 0
         self.expire_next = False
@@ -55,6 +74,15 @@ class FakeIiko:
             return httpx.Response(200, text=EMPLOYEES_XML)
         if path == "/employees/roles":
             return httpx.Response(200, text=ROLES_XML)
+        if path.startswith("/employees/attendance/department/"):
+            self.calls.append((path, list(q.multi_items())))
+            return httpx.Response(200, headers={"content-type": "application/xml"}, text=ATTENDANCE_XML)
+        if path == "/v2/cashshifts/list":
+            self.calls.append((path, list(q.multi_items())))
+            return httpx.Response(200, json=CASHSHIFTS)
+        if path == "/v2/documents/writeoff":
+            self.calls.append((path, list(q.multi_items())))
+            return httpx.Response(200, json={"response": [{"id": "w1", "documentNumber": "17", "status": "PROCESSED"}]})
         if path == "/v2/reports/olap/columns":
             return httpx.Response(200, json=COLUMNS)
         if path == "/v2/reports/olap":

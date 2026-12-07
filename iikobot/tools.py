@@ -93,6 +93,8 @@ class ToolContext:
     runs: list[ToolRun] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
+    write_guard: Any = None                      # iiko_api.WriteGuard
+    new_actions: list[Any] = field(default_factory=list)
 
 
 class ToolInputError(ValueError):
@@ -680,6 +682,248 @@ async def make_chart(ctx: ToolContext, args: dict) -> dict:
             "примечание": "График будет отправлен пользователю вместе с ответом"}
 
 
+# ---------------------------------------------------------------- явки, кассовые смены
+
+async def _allowed_department_records(ctx: ToolContext, requested: list[str] | None) -> list[dict[str, Any]]:
+    names = resolve_departments(ctx, requested)
+    deps = [d for d in await ctx.iiko.departments() if d.get("type") == "DEPARTMENT"]
+    if not names:
+        return deps
+    found = [d for d in deps if d.get("name") in names]
+    missing = set(names) - {d.get("name") for d in found}
+    if missing:
+        raise ToolInputError(f"В iiko нет подразделений: {', '.join(missing)}. Есть: "
+                             + ", ".join(str(d.get('name')) for d in deps))
+    return found
+
+
+def _listify(v: Any) -> list:
+    return v if isinstance(v, list) else [] if v in (None, "") else [v]
+
+
+def _dt(s: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(s)) if s else None
+    except ValueError:
+        return None
+
+
+async def employee_attendance(ctx: ToolContext, args: dict) -> dict:
+    d1, d2 = _period(args)
+    deps = await _allowed_department_records(ctx, args.get("departments"))
+    emps = {e.get("id"): e.get("name") for e in await ctx.iiko.employees()}
+    roles = {r.get("id"): r.get("name") for r in await ctx.iiko.roles()}
+    q = (args.get("employee") or "").lower()
+    rows, per_emp = [], {}
+    for dep in deps:
+        _, _, data = await ctx.iiko.call(
+            "GET", f"/employees/attendance/department/{dep['id']}",
+            [("from", d1.isoformat()), ("to", d2.isoformat()), ("withPaymentDetails", "true")])
+        items = _listify((data or {}).get("attendances", {}).get("attendance") if isinstance(data, dict) else None)
+        for a in items:
+            name = emps.get(a.get("employeeId"), a.get("employeeId"))
+            if q and q not in str(name).lower():
+                continue
+            start, end = _dt(a.get("dateFrom")), _dt(a.get("dateTo"))
+            hours = _r((end - start).total_seconds() / 3600) if start and end else None
+            pay = a.get("paymentDetails") or {}
+            paid = _num(pay.get("regularPayedMinutes")) + _num(pay.get("overtimePayedMinutes")) if pay else 0
+            money = (_num(pay.get("regularPaymentSum")) + _num(pay.get("overtimePayedSum"))
+                     + _num(pay.get("otherPaymentsSum"))) if pay else 0
+            rows.append({"сотрудник": name, "должность": roles.get(a.get("roleId"), a.get("roleId")),
+                         "подразделение": a.get("departmentName") or dep.get("name"),
+                         "начало": a.get("dateFrom"), "конец": a.get("dateTo") or "на смене (не закрыта)",
+                         "часов": hours, "тип": a.get("attendanceType"),
+                         "оплачено_часов": _r(paid / 60) if pay else None,
+                         "начислено": _r(money) if pay else None})
+            e = per_emp.setdefault(name, {"сотрудник": name, "должность": rows[-1]["должность"],
+                                          "смен": 0, "часов": 0.0, "открытых_смен": 0, "начислено": 0.0})
+            e["смен"] += 1
+            e["часов"] = _r(e["часов"] + (hours or 0))
+            e["открытых_смен"] += 0 if end else 1
+            e["начислено"] = _r(e["начислено"] + money)
+    summary = sorted(per_emp.values(), key=lambda x: -x["часов"])
+    return {
+        "source": "iiko: employees/attendance (явки) + employees + roles",
+        "период": f"{d1} — {d2}",
+        "подразделения": [d.get("name") for d in deps],
+        "примечание": "Явки, пересекающие период (так отдаёт iiko). «начислено» — по данным iiko, у сотрудников "
+                      "на окладе/по расписанию iiko его не отдаёт",
+        "итого": {"сотрудников": len(summary), "смен": len(rows), "часов": _r(sum(x["часов"] for x in summary)),
+                  "начислено": _r(sum(x["начислено"] for x in summary))},
+        "по_сотрудникам": summary[:100],
+        "явки": rows[:60],
+        FULL_KEY: {"по_сотрудникам": summary, "явки": rows},
+    }
+
+
+async def cash_shifts(ctx: ToolContext, args: dict) -> dict:
+    d1, d2 = _period(args)
+    deps = await _allowed_department_records(ctx, args.get("departments"))
+    emps = {e.get("id"): e.get("name") for e in await ctx.iiko.employees()}
+    status = args.get("status", "ANY")
+    query = [("openDateFrom", d1.isoformat()), ("openDateTo", d2.isoformat()), ("status", status)]
+    query += [("departmentId", d["id"]) for d in deps]
+    _, _, data = await ctx.iiko.call("GET", "/v2/cashshifts/list", query)
+    items = data if isinstance(data, list) else []
+    rows = []
+    for x in items:
+        rows.append({
+            "смена_№": x.get("sessionNumber"), "касса_№": x.get("cashRegNumber"),
+            "открыта": x.get("openDate"), "закрыта": x.get("closeDate"),
+            "статус": x.get("sessionStatus") or x.get("sessionStaus"),
+            "кассир": emps.get(x.get("responsibleUser"), x.get("responsibleUser")),
+            "менеджер": emps.get(x.get("managerId"), x.get("managerId")),
+            "заказы_со_скидкой": _r(_num(x.get("payOrders"))),
+            "наличные": _r(_num(x.get("salesCash"))), "карты": _r(_num(x.get("salesCard"))),
+            "в_кредит": _r(_num(x.get("salesCredit"))),
+            "за_счёт_заведения": _r(_num(x.get("sumWriteoffOrders"))),
+            "внесения": _r(_num(x.get("payIn"))), "изъятия": _r(_num(x.get("payOut"))),
+            "расхождение": _r(_num(x.get("cashDiff"))), "id": x.get("id"),
+        })
+    rows.sort(key=lambda r: str(r["открыта"]))
+    tot = {k: _r(sum(r[k] for r in rows)) for k in
+           ("заказы_со_скидкой", "наличные", "карты", "в_кредит", "за_счёт_заведения", "внесения", "изъятия", "расхождение")}
+    return {
+        "source": "iiko: v2/cashshifts/list (кассовые смены)",
+        "период": f"{d1} — {d2}",
+        "подразделения": [d.get("name") for d in deps],
+        "итого": {"смен": len(rows), **tot},
+        "смены_с_расхождением": [r for r in rows if r["расхождение"]][:30],
+        "смены": rows[:60],
+        FULL_KEY: {"смены": rows},
+    }
+
+
+# ---------------------------------------------------------------- любой метод iiko API
+
+def _find_rows(obj: Any, depth: int = 0) -> list[dict] | None:
+    """Самый большой список словарей внутри ответа — его можно выгрузить таблицей."""
+    if isinstance(obj, list) and obj and all(isinstance(x, dict) for x in obj):
+        return obj
+    best = None
+    if isinstance(obj, dict) and depth < 4:
+        for v in obj.values():
+            cand = _find_rows(v, depth + 1)
+            if cand and (best is None or len(cand) > len(best)):
+                best = cand
+    return best
+
+
+def _flat_row(d: dict, prefix: str = "") -> dict:
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out.update(_flat_row(v, f"{prefix}{k}."))
+        elif isinstance(v, list):
+            out[f"{prefix}{k}"] = json.dumps(v, ensure_ascii=False)[:300]
+        else:
+            out[f"{prefix}{k}"] = v
+    return out
+
+
+async def iiko_api_search(ctx: ToolContext, args: dict) -> dict:
+    from . import iiko_api
+    found = iiko_api.search(str(args.get("query", "")), include_write=args.get("include_write", True))
+    return {"source": "каталог iikoServer API (официальная документация)", "найдено": len(found), "методы": found}
+
+
+async def iiko_api_docs(ctx: ToolContext, args: dict) -> dict:
+    from . import iiko_api
+    e = iiko_api.BY_ID.get(str(args.get("endpoint_id", "")))
+    if not e:
+        raise ToolInputError("Нет такого endpoint_id — найди через iiko_api_search")
+    try:
+        text = await iiko_api.fetch_docs(e)
+    except Exception as ex:
+        return {"метод": iiko_api.short(e), "документация": f"не удалось загрузить статью: {ex}", "ссылка": e["doc"]}
+    return {"метод": iiko_api.short(e), "ссылка": e["doc"], "документация": text}
+
+
+async def _department_scope(ctx: ToolContext) -> tuple[set[str], set[str], set[str]]:
+    """(UUID, коды, названия) разрешённых подразделений; пустые множества = без ограничений."""
+    allowed = set(ctx.org.allowed_departments)
+    if not allowed:
+        return set(), set(), set()
+    deps = await ctx.iiko.departments()
+    ok = [d for d in deps if d.get("name") in allowed]
+    return {d.get("id") for d in ok}, {str(d.get("code")) for d in ok if d.get("code")}, allowed
+
+
+async def iiko_api_call(ctx: ToolContext, args: dict) -> dict:
+    from . import iiko_api
+    e = iiko_api.BY_ID.get(str(args.get("endpoint_id", "")))
+    if not e:
+        raise ToolInputError("Нет такого endpoint_id — вызывать можно только методы из документации "
+                             "(найди через iiko_api_search)")
+    path_params = dict(args.get("path_params") or {})
+    try:
+        path = iiko_api.build_path(e, path_params)
+    except ValueError as ex:
+        raise ToolInputError(str(ex))
+    query: list[tuple[str, str]] = []
+    for k, v in (args.get("query") or {}).items():
+        for item in (v if isinstance(v, list) else [v]):
+            query.append((str(k), "true" if item is True else "false" if item is False else str(item)))
+    body = args.get("body")
+    body_format = args.get("body_format", "json")
+
+    # --- ограничение по подразделениям (если задано в org.toml)
+    ids, codes, names = await _department_scope(ctx)
+    if ids:
+        for k, v in path_params.items():
+            kl = k.lower()
+            if kl.startswith("department") and (("code" in kl and str(v) not in codes)
+                                                 or ("code" not in kl and str(v) not in ids)):
+                raise ToolInputError(f"Нет доступа к подразделению {v}")
+        dep_q = [v for k, v in query if k in ("departmentId", "department", "departments", "departmentIds")]
+        if any(v not in ids for v in dep_q):
+            raise ToolInputError("В запросе подразделение, к которому нет доступа")
+        if not dep_q and any(p.startswith("departmentId ") or p.startswith("departmentId|") or p.startswith("department |")
+                             for p in e["params"]):
+            key = "departmentId" if any(p.startswith("departmentId") for p in e["params"]) else "department"
+            query += [(key, i) for i in sorted(ids)]
+        if isinstance(body, dict) and "reportType" in body:  # OLAP через общий метод
+            f = body.setdefault("filters", {})
+            dep = f.get("Department", {}).get("values")
+            if dep and set(dep) - names:
+                raise ToolInputError("В фильтре OLAP подразделение, к которому нет доступа")
+            f["Department"] = {"filterType": "IncludeValues", "values": dep or sorted(names)}
+
+    # --- запись: только с подтверждением пользователя
+    if e["write"]:
+        guard = ctx.write_guard
+        if guard is None or not guard.enabled:
+            raise ToolInputError("Изменение данных в iiko отключено (IIKO_ALLOW_WRITE=false). "
+                                 "Скажи пользователю, что бот сейчас работает только на чтение.")
+        desc = str(args.get("description") or "").strip()
+        if len(desc) < 10:
+            raise ToolInputError("Для изменения данных нужен description — понятное пользователю описание, "
+                                 "что именно будет сделано")
+        a = guard.add(endpoint_id=e["id"], method=e["method"], path=path, query=query, body=body,
+                      body_format=body_format, description=desc)
+        ctx.new_actions.append(a)
+        return {"статус": "ОЖИДАЕТ ПОДТВЕРЖДЕНИЯ", "action_id": a.action_id,
+                "примечание": "Пользователю будет показана кнопка «Выполнить». Ничего ещё не изменено. "
+                              "Не утверждай, что действие выполнено."}
+
+    status, ctype, data = await ctx.iiko.call(e["method"], path, query, body, body_format)
+    rows = _find_rows(data)
+    result: dict[str, Any] = {"source": f"iiko API: {e['method']} {e['path']} — {e['title']}",
+                              "http_status": status}
+    for k, v in query:
+        if k in ("from", "to", "dateFrom", "dateTo", "openDateFrom", "openDateTo"):
+            result.setdefault("параметры_периода", {})[k] = v
+    if rows is not None:
+        flat = [_flat_row(r) for r in rows]
+        result["всего_строк"] = len(flat)
+        result["строки"] = flat[: int(args.get("limit", 80))]
+        result[FULL_KEY] = {"строки": flat}
+    else:
+        result["ответ"] = data
+    return result
+
+
 # ---------------------------------------------------------------- schemas
 _PERIOD = {
     "date_from": {"type": "string", "description": "Начало периода, ГГГГ-ММ-ДД (включительно)"},
@@ -815,6 +1059,50 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
         }, "required": ["result_id", "label_field", "value_fields", "title"]},
     }, make_chart),
     ({
+        "name": "employee_attendance",
+        "description": "Явки сотрудников за период (кто, когда пришёл/ушёл, часы, открытые смены, начисления по явкам) — итог по каждому сотруднику и список явок. Для вопросов «кто сколько отработал», «кто сейчас на смене», «табель».",
+        "input_schema": {"type": "object", "properties": {
+            **_PERIOD, **_DEPTS,
+            "employee": {"type": "string", "description": "Часть ФИО, чтобы показать одного сотрудника"},
+        }, "required": ["date_from", "date_to"]},
+    }, employee_attendance),
+    ({
+        "name": "cash_shifts",
+        "description": "Кассовые смены за период: номер, касса, кассир, менеджер, суммы заказов, наличные/карты/кредит, за счёт заведения, внесения, изъятия, расхождение, статус (открыта/закрыта/принята). Итоги и смены с расхождениями.",
+        "input_schema": {"type": "object", "properties": {
+            **_PERIOD, **_DEPTS,
+            "status": {"type": "string", "enum": ["ANY", "OPEN", "CLOSED", "ACCEPTED", "UNACCEPTED", "HASWARNINGS"]},
+        }, "required": ["date_from", "date_to"]},
+    }, cash_shifts),
+    ({
+        "name": "iiko_api_search",
+        "description": "Поиск по каталогу ВСЕХ методов iikoServer API из официальной документации iiko (188 методов: сотрудники, явки, смены, оклады, бригады, кассовые смены, изъятия, ведомости, накладные, списания, перемещения, инвентаризации, техкарты, номенклатура, приказы и цены, ценовые категории, поставщики и прайс-листы, остатки и балансы, отчёты по складу/выручке/доставке, преднастроенные OLAP, события, EDI, лицензии). Возвращает endpoint_id, путь, параметры. Используй, когда готовых инструментов не хватает.",
+        "input_schema": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "Что ищем, по-русски или по пути: «прайс-лист поставщика», «техкарта», «writeoff»"},
+            "include_write": {"type": "boolean", "description": "Показывать методы, меняющие данные (по умолчанию да)"},
+        }, "required": ["query"]},
+    }, iiko_api_search),
+    ({
+        "name": "iiko_api_docs",
+        "description": "Официальная документация iiko по конкретному методу (параметры, формат тела, примеры). Читай перед вызовом незнакомого метода и всегда перед изменением данных.",
+        "input_schema": {"type": "object", "properties": {
+            "endpoint_id": {"type": "string"},
+        }, "required": ["endpoint_id"]},
+    }, iiko_api_docs),
+    ({
+        "name": "iiko_api_call",
+        "description": "Вызов любого метода iikoServer API из каталога (по endpoint_id из iiko_api_search). Чтение выполняется сразу; ответ сохраняется с result_id (можно выгрузить в таблицу/график). Методы, меняющие данные, НЕ выполняются сразу: пользователю показывается кнопка подтверждения — обязательно передай description. Даты в query — в формате, указанном в параметрах метода.",
+        "input_schema": {"type": "object", "properties": {
+            "endpoint_id": {"type": "string"},
+            "path_params": {"type": "object", "description": "Значения для {…} в пути, например {\"employeeUUID\": \"…\"}"},
+            "query": {"type": "object", "description": "Параметры запроса; список значений = повтор параметра"},
+            "body": {"description": "Тело запроса: объект/массив для JSON, строка для XML, объект для form"},
+            "body_format": {"type": "string", "enum": ["json", "xml", "form"]},
+            "description": {"type": "string", "description": "Для изменения данных: что именно будет сделано, по-человечески"},
+            "limit": {"type": "integer", "description": "Сколько строк показать (по умолчанию 80; в таблицу выгружается всё)"},
+        }, "required": ["endpoint_id"]},
+    }, iiko_api_call),
+    ({
         "name": "calculate",
         "description": "Калькулятор. Любую арифметику (разницы, доли, проценты, суммы нескольких чисел) делай только через него, подставляя числа из ответов iiko.",
         "input_schema": {"type": "object", "properties": {
@@ -825,7 +1113,8 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
 
 TOOLS = [spec for spec, _ in TOOL_SPECS]
 _HANDLERS = {spec["name"]: fn for spec, fn in TOOL_SPECS}
-DATA_TOOLS = {n for n in _HANDLERS if n not in ("calculate", "export_to_google_sheets", "make_chart")}
+DATA_TOOLS = {n for n in _HANDLERS if n not in ("calculate", "export_to_google_sheets", "make_chart",
+                                                "iiko_api_search", "iiko_api_docs")}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
@@ -842,7 +1131,7 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
         ctx.runs.append(ToolRun(name, args, False, f"{type(e).__name__}: {e}"))
         return f"ОШИБКА: {type(e).__name__}: {e}", True
     full = data.pop(FULL_KEY, None) if isinstance(data, dict) else None
-    if name in DATA_TOOLS and isinstance(data, dict):
+    if name in DATA_TOOLS and isinstance(data, dict) and "source" in data:
         stored = {**data, **(full or {})}
         rid = ctx.store.add(stored)
         data = {"result_id": rid, **data}

@@ -11,10 +11,12 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatAction
 from aiogram.filters import Command
-from aiogram.types import BotCommand, BufferedInputFile, Message
+from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+                           InlineKeyboardMarkup, Message)
 
 from .assistant import Answer, Assistant, Conversation
 from .config import Settings
+from .iiko_api import WriteGuard, audit
 from .iiko_client import IikoClient
 from .outputs import SheetsExporter
 from .speech import SpeechError, Transcriber
@@ -64,7 +66,9 @@ class IikoBot:
         self.s = s
         self.iiko = IikoClient(s.iiko_url, s.iiko_login, s.iiko_password, s.iiko_verify_ssl)
         self.sheets = SheetsExporter()
-        self.assistant = Assistant(self.iiko, s.org, model=s.claude_model, sheets=self.sheets)
+        self.writes = WriteGuard()
+        self.assistant = Assistant(self.iiko, s.org, model=s.claude_model, sheets=self.sheets,
+                                   write_guard=self.writes)
         self.stt = Transcriber()
         self.conversations: dict[int, Conversation] = {}
         self.locks: dict[int, asyncio.Lock] = {}
@@ -107,6 +111,14 @@ class IikoBot:
         text = ans.text + ("\n\n" + footer if footer else "")
         for part in split_message(text):
             await self.bot.send_message(chat_id, part, disable_web_page_preview=True)
+        for a in ans.actions:
+            a.chat_id = chat_id
+            kb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="✅ Выполнить", callback_data=f"act:{a.action_id}:yes"),
+                InlineKeyboardButton(text="❌ Отмена", callback_data=f"act:{a.action_id}:no"),
+            ]])
+            await self.bot.send_message(chat_id, a.summary()[:4000] + "\n\nПодтверждение действует 15 минут.",
+                                        reply_markup=kb, disable_web_page_preview=True)
 
     # ------------------------------------------------------------ обработчики
     def _register(self) -> None:
@@ -171,6 +183,43 @@ class IikoBot:
                 return
             await m.answer(f"🎤 «{text}»")
             await self.answer(m.chat.id, f"(голосовое сообщение, расшифровка) {text}", reply_to=m)
+
+        @dp.callback_query(F.data.startswith("act:"))
+        async def on_action(c: CallbackQuery) -> None:
+            _, action_id, choice = (c.data or "").split(":", 2)
+            uid = c.from_user.id
+            if not self.writes.can_confirm(uid, self.s.telegram_allowed_users):
+                await c.answer("Нет прав подтверждать изменения в iiko", show_alert=True)
+                return
+            a = self.writes.pending.get(action_id)
+            if a is None or getattr(a, "chat_id", None) != (c.message.chat.id if c.message else None):
+                self.writes.pending.pop(action_id, None)
+                await c.answer("Действие не найдено или устарело", show_alert=True)
+                return
+            a = self.writes.pop(action_id)
+            if a is None:
+                await c.answer("Подтверждение истекло (15 минут). Попросите заново.", show_alert=True)
+                return
+            await c.answer()
+            if c.message:
+                await c.message.edit_reply_markup(reply_markup=None)
+            conv = self.conversations.setdefault(c.message.chat.id, Conversation())
+            if choice != "yes":
+                audit(uid, a, "cancelled")
+                conv.notes.append(f"пользователь ОТМЕНИЛ действие {a.action_id}: {a.description}")
+                await self.bot.send_message(c.message.chat.id, f"❌ {a.action_id} отменено, в iiko ничего не менялось.")
+                return
+            try:
+                status, _, data = await self.iiko.call(a.method, a.path, a.query, a.body, a.body_format)
+                detail = str(data)[:1500]
+                audit(uid, a, f"done {status}", detail)
+                conv.notes.append(f"действие {a.action_id} ВЫПОЛНЕНО (HTTP {status}): {a.description}. Ответ iiko: {detail[:800]}")
+                await self.bot.send_message(c.message.chat.id, f"✅ {a.action_id} выполнено в iiko (HTTP {status}).\n"
+                                                               f"Ответ iiko: {detail[:3000]}")
+            except Exception as e:
+                audit(uid, a, "error", str(e))
+                conv.notes.append(f"действие {a.action_id} НЕ выполнено, ошибка iiko: {e}")
+                await self.bot.send_message(c.message.chat.id, f"⚠️ {a.action_id} не выполнено: {e}")
 
         @dp.message(F.text)
         async def on_text(m: Message) -> None:

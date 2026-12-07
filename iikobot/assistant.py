@@ -28,6 +28,7 @@ class Answer:
     runs: list[ToolRun]
     attachments: list[Attachment] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
+    actions: list[Any] = field(default_factory=list)   # iiko_api.PendingAction — ждут кнопки «Выполнить»
 
     def sources_footer(self) -> str:
         """Перечень реально выполненных запросов к iiko — формируется кодом, не моделью."""
@@ -47,6 +48,7 @@ class Conversation:
     turns: int = 0
     data_fetched: bool = False
     store: ResultStore = field(default_factory=ResultStore)
+    notes: list[str] = field(default_factory=list)  # что произошло между вопросами (подтверждённые действия)
 
     def reset(self) -> None:
         self.messages.clear()
@@ -56,9 +58,10 @@ class Conversation:
 
 class Assistant:
     def __init__(self, iiko: IikoClient, org: OrgConfig, model: str = "claude-opus-5-5",
-                 client: anthropic.AsyncAnthropic | None = None, sheets: Any = None):
+                 client: anthropic.AsyncAnthropic | None = None, sheets: Any = None, write_guard: Any = None):
         self.iiko = iiko
         self.sheets = sheets
+        self.write_guard = write_guard
         self.org = org
         self.model = model
         self.client = client or anthropic.AsyncAnthropic()
@@ -71,11 +74,15 @@ class Assistant:
         conv.messages.append({
             "role": "user",
             "content": (f"[Сегодня {today.isoformat()}, {WEEKDAYS[today.weekday()]}. Google Таблицы: "
-                        f"{'подключены' if self.sheets is not None and self.sheets.configured else 'не подключены'}]\n"
-                        f"{question}"),
+                        f"{'подключены' if self.sheets is not None and self.sheets.configured else 'не подключены'}. "
+                        + (f"Запись в iiko: {'включена (с подтверждением)' if self.write_guard is not None and self.write_guard.enabled else 'выключена'}]\n")
+                        + "".join(f"[Событие: {n}]\n" for n in conv.notes)
+                        + question),
         })
         conv.turns += 1
-        ctx = ToolContext(iiko=self.iiko, org=self.org, store=conv.store, sheets=self.sheets)
+        conv.notes.clear()
+        ctx = ToolContext(iiko=self.iiko, org=self.org, store=conv.store, sheets=self.sheets,
+                          write_guard=self.write_guard)
 
         for _ in range(MAX_STEPS):
             resp = await self.client.beta.messages.create(
@@ -96,7 +103,7 @@ class Assistant:
             if resp.stop_reason == "refusal":
                 conv.reset()
                 return Answer("Модель отказалась отвечать на этот запрос. Переформулируйте вопрос.", ctx.runs,
-                              ctx.attachments, ctx.links)
+                              ctx.attachments, ctx.links, ctx.new_actions)
             if resp.stop_reason == "pause_turn":
                 continue
             tool_uses = [b for b in resp.content if b.type == "tool_use"]
@@ -105,7 +112,7 @@ class Assistant:
                 if resp.stop_reason == "max_tokens":
                     text += "\n\n(ответ обрезан по длине)"
                 conv.data_fetched |= any(r.ok and r.name in DATA_TOOLS for r in ctx.runs)
-                return Answer(self._guard(text, ctx, conv), ctx.runs, ctx.attachments, ctx.links)
+                return Answer(self._guard(text, ctx, conv), ctx.runs, ctx.attachments, ctx.links, ctx.new_actions)
 
             results = []
             for tu in tool_uses:
@@ -117,7 +124,7 @@ class Assistant:
 
         conv.reset()
         return Answer("Не удалось получить ответ за разумное число шагов. Уточните вопрос "
-                      "(период, ресторан, показатель).", ctx.runs, ctx.attachments, ctx.links)
+                      "(период, ресторан, показатель).", ctx.runs, ctx.attachments, ctx.links, ctx.new_actions)
 
     @staticmethod
     def _guard(text: str, ctx: ToolContext, conv: Conversation) -> str:

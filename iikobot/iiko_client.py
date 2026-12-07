@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import logging
 import xml.etree.ElementTree as ET
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import httpx
@@ -21,6 +21,64 @@ log = logging.getLogger(__name__)
 
 class IikoError(RuntimeError):
     pass
+
+
+OLAP_ALIASES = {  # поле -> старое/альтернативное имя на некоторых версиях iiko
+    "UniqOrderId.OrdersCount": "UniqOrderId",
+    "OrderWaiter.Name": "WaiterName",
+    "OpenDate.Typed": "OpenDate",
+}
+
+
+def month_chunks(d1: date, d2: date) -> list[tuple[date, date]]:
+    """Разбивает период на куски по календарным месяцам."""
+    out = []
+    cur = d1
+    while cur <= d2:
+        nxt_month = date(cur.year + (cur.month == 12), cur.month % 12 + 1, 1)
+        end = min(d2, nxt_month - timedelta(days=1))
+        out.append((cur, end))
+        cur = end + timedelta(days=1)
+    return out
+
+
+def xml_to_obj(el: ET.Element) -> Any:
+    children = list(el)
+    if not children:
+        return (el.text or "").strip()
+    out: dict[str, Any] = {}
+    for ch in children:
+        v = xml_to_obj(ch)
+        if ch.tag in out:
+            if not isinstance(out[ch.tag], list):
+                out[ch.tag] = [out[ch.tag]]
+            out[ch.tag].append(v)
+        else:
+            out[ch.tag] = v
+    return out
+
+
+def parse_body(raw: bytes, content_type: str) -> Any:
+    if not raw:
+        return None
+    ct = content_type.lower()
+    if "json" in ct:
+        import json as _json
+        return _json.loads(raw)
+    if "xml" in ct or raw.lstrip()[:1] == b"<":
+        try:
+            root = ET.fromstring(raw)
+            return {root.tag: xml_to_obj(root)}
+        except ET.ParseError:
+            pass
+    if ct.startswith(("image/", "application/octet-stream")):
+        return {"binary": True, "bytes": len(raw), "content_type": content_type}
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        import json as _json
+        return _json.loads(text)
+    except ValueError:
+        return text
 
 
 def xml_to_records(text: str) -> list[dict[str, Any]]:
@@ -60,6 +118,8 @@ class IikoClient:
         )
         self._token: str | None = None
         self._lock = asyncio.Lock()
+        # Документация iiko: «Запросы должны выполняться последовательно друг за другом».
+        self._req_lock = asyncio.Lock()
         self._olap_columns: dict[str, dict[str, Any]] = {}
 
     # ---------- авторизация ----------
@@ -67,7 +127,8 @@ class IikoClient:
         async with self._lock:
             if self._token:
                 return self._token
-            r = await self._http.get("/auth", params={"login": self._login, "pass": self._pass_hash})
+            async with self._req_lock:
+                r = await self._http.get("/auth", params={"login": self._login, "pass": self._pass_hash})
             if r.status_code != 200:
                 raise IikoError(f"Авторизация в iiko не удалась (HTTP {r.status_code}): {r.text[:300]}")
             self._token = r.text.strip()
@@ -83,11 +144,15 @@ class IikoClient:
             self._token = None
         await self._http.aclose()
 
-    async def _request(self, method: str, path: str, *, params: dict | None = None,
-                       json: Any = None) -> httpx.Response:
+    async def _request(self, method: str, path: str, *, params: dict | list | None = None,
+                       json: Any = None, content: bytes | str | None = None,
+                       headers: dict[str, str] | None = None) -> httpx.Response:
         for attempt in range(2):
             token = await self._auth()
-            r = await self._http.request(method, path, params={**(params or {}), "key": token}, json=json)
+            q = list(params.items()) if isinstance(params, dict) else list(params or [])
+            async with self._req_lock:
+                r = await self._http.request(method, path, params=q + [("key", token)], json=json,
+                                             content=content, headers=headers)
             if r.status_code in (401, 403) and attempt == 0:
                 self._token = None  # токен протух — авторизуемся заново
                 continue
@@ -130,21 +195,54 @@ class IikoClient:
 
     async def olap(self, report_type: str, group_by: list[str], aggregates: list[str],
                    date_from: date, date_to: date, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """OLAP-отчёт v2. Период включает обе даты."""
+        """OLAP-отчёт v2. Период включает обе даты.
+
+        По рекомендации iiko длинные периоды запрашиваются кусками не длиннее месяца, строки
+        с одинаковыми значениями группировки складываются.
+        """
         cols = await self.olap_columns(report_type)
+        group_by = [self._alias(f, cols) for f in group_by]
+        aggregates = [self._alias(f, cols) for f in aggregates]
         for f in group_by:
             if f not in cols or not cols[f].get("groupingAllowed", False):
                 raise IikoError(f"Поле «{f}» нельзя использовать для группировки в отчёте {report_type}")
         for f in aggregates:
             if f not in cols or not cols[f].get("aggregationAllowed", False):
                 raise IikoError(f"Поле «{f}» нельзя агрегировать в отчёте {report_type}")
+        if len(group_by) + len(aggregates) > 12:
+            raise IikoError("Слишком много полей в одном OLAP-отчёте (iiko рекомендует до 7) — разбейте запрос")
+        merged: dict[tuple, dict[str, Any]] = {}
+        order: list[tuple] = []
+        for a, b in month_chunks(date_from, date_to):
+            for row in await self._olap_once(report_type, cols, group_by, aggregates, a, b, filters):
+                key = tuple(row.get(f) for f in group_by)
+                if key not in merged:
+                    merged[key] = dict(row)
+                    order.append(key)
+                else:
+                    for f in aggregates:
+                        merged[key][f] = (merged[key].get(f) or 0) + (row.get(f) or 0)
+        rows = [merged[k] for k in order]
+        rev = {v: k for k, v in OLAP_ALIASES.items()}
+        return [{rev.get(k, k) if k in rev and rev[k] not in r else k: v for k, v in r.items()} for r in rows]
+
+    @staticmethod
+    def _alias(field: str, cols: dict[str, Any]) -> str:
+        if field in cols:
+            return field
+        alt = OLAP_ALIASES.get(field)
+        return alt if alt and alt in cols else field
+
+    async def _olap_once(self, report_type, cols, group_by, aggregates, date_from, date_to, filters):
         date_field = "OpenDate.Typed" if report_type == "SALES" else "DateTime.Typed"
+        if date_field not in cols:
+            date_field = {"SALES": "OpenDate", "TRANSACTIONS": "DateTime"}.get(report_type, date_field)
         body_filters: dict[str, Any] = {
             date_field: {
                 "filterType": "DateRange",
                 "periodType": "CUSTOM",
-                "from": f"{date_from.isoformat()}T00:00:00.000",
-                "to": f"{date_to.isoformat()}T00:00:00.000",
+                "from": date_from.isoformat(),
+                "to": date_to.isoformat(),
                 "includeLow": True,
                 "includeHigh": True,
             }
@@ -166,6 +264,27 @@ class IikoClient:
         log.info("OLAP %s", body)
         r = await self._request("POST", "/v2/reports/olap", json=body)
         return r.json().get("data", [])
+
+    # ---------- произвольный документированный метод ----------
+    async def call(self, method: str, path: str, query: list[tuple[str, str]] | None = None,
+                   body: Any = None, body_format: str = "json") -> tuple[int, str, Any]:
+        """Вызов метода iikoServer API. Возвращает (HTTP-статус, content-type, разобранный ответ)."""
+        headers: dict[str, str] = {}
+        json_body = content = None
+        if body is not None:
+            if body_format == "json":
+                json_body = body
+            elif body_format == "xml":
+                content, headers["Content-Type"] = str(body), "application/xml; charset=utf-8"
+            elif body_format == "form":
+                from urllib.parse import urlencode
+                content = urlencode(body if isinstance(body, dict) else dict(body))
+                headers["Content-Type"] = "application/x-www-form-urlencoded; charset=utf-8"
+            else:
+                raise IikoError(f"Неизвестный формат тела {body_format}")
+        r = await self._request(method, path, params=query or [], json=json_body, content=content, headers=headers)
+        ctype = r.headers.get("content-type", "")
+        return r.status_code, ctype, parse_body(r.content, ctype)
 
     async def store_balances(self, timestamp: str) -> list[dict[str, Any]]:
         """Остатки на складах на момент времени (yyyy-MM-ddTHH:mm:ss)."""

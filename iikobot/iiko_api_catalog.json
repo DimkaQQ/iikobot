@@ -1,0 +1,2776 @@
+[
+ {
+  "id": "get_v2_documents_writeoff",
+  "method": "GET",
+  "path": "/v2/documents/writeoff",
+  "title": "Акты списания: Выгрузка документов",
+  "write": false,
+  "since": null,
+  "params": [
+   "dateFrom | String | Начало временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "dateTo | String | Конец временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "status | Enum | Статус документа. Если не задан, то все.",
+   "revisionFrom | Integer | В ответе будут сущности с ревизией выше данной. По умолчанию '-1'."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/akty-spisaniya"
+ },
+ {
+  "id": "get_v2_documents_writeoff_byId",
+  "method": "GET",
+  "path": "/v2/documents/writeoff/byId",
+  "title": "Акты списания: Выгрузка документа по идентификатору",
+  "write": false,
+  "since": null,
+  "params": [
+   "id | UUID | Идентификатор документа."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/akty-spisaniya"
+ },
+ {
+  "id": "get_v2_documents_writeoff_byNumber",
+  "method": "GET",
+  "path": "/v2/documents/writeoff/byNumber",
+  "title": "Акты списания: Выгрузка документов по номеру",
+  "write": false,
+  "since": null,
+  "params": [
+   "documentNumber | String | Номер документа."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/akty-spisaniya"
+ },
+ {
+  "id": "post_v2_documents_writeoff",
+  "method": "POST",
+  "path": "/v2/documents/writeoff",
+  "title": "Акты списания: Создание/редактирование документа",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/akty-spisaniya"
+ },
+ {
+  "id": "get_edi_ediSystem_orders_bySeller",
+  "method": "GET",
+  "path": "/edi/{ediSystem}/orders/bySeller",
+  "title": "API EDI (5.0): Список заказов для участника EDI senderId и поставщика seller",
+  "write": false,
+  "since": "5.0",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst",
+   "gln | String | GLN поставщика. Может отсутствовать, но тогда параметр inn должен быть заполнен",
+   "inn | String | ИНН (идентификационный номер налогоплательщика). Может отсутствовать, но тогда параметр gln должен быть заполнен",
+   "kpp | String | КПП (к од причины постановки). Необязательное поле.",
+   "name | String | Имя поставщика. Необязательное поле"
+  ],
+  "query_hint": "gln={sellerGln}&inn={sellerInn}&kpp={sellerKpp}&name={sellerName}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-0"
+ },
+ {
+  "id": "put_edi_ediSystem_orders_bySeller",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/orders/bySeller",
+  "title": "API EDI (5.0): Подтверждение получения ( квитирование ) заказа участником EDI",
+  "write": true,
+  "since": "5.0",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI",
+   "number | String | Номер документа",
+   "date | String | Дата документа (в формате YYYY-MM-DD)",
+   "status | String | original — подтверждение получения заказа (по умолчанию). canceled — подтверждение получения участником EDI отмены заказа со стороны iikoServer'а."
+  ],
+  "query_hint": "gln={sellerGln}&inn={sellerInn}&kpp={sellerKpp}&name={sellerName}",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-0"
+ },
+ {
+  "id": "put_edi_ediSystem_response",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/response",
+  "title": "API EDI (5.0): Подтверждение внешнего заказа",
+  "write": true,
+  "since": "5.0",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-0"
+ },
+ {
+  "id": "put_edi_ediSystem_invoice",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/invoice",
+  "title": "API EDI (5.0): Выполнение заказа",
+  "write": true,
+  "since": "5.0",
+  "params": [
+   "senderId | GUID | Идентификатор пользователя"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-0"
+ },
+ {
+  "id": "get_edi_ediSystem_orders_list",
+  "method": "GET",
+  "path": "/edi/{ediSystem}/orders/list",
+  "title": "API EDI (5.1, 6.4): Список заказов для участника EDI senderId",
+  "write": false,
+  "since": "5.1",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst",
+   "from | String | Нижняя граница периода (дата в формате yyyy-MM-dd). Может быть не задана.",
+   "to | String | Верхняя граница периода (дата в формате yyyy-MM-dd). Может быть не задана.",
+   "revisionFrom | -1 | (с версии 6.4) Номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию"
+  ],
+  "query_hint": "from={dateFrom}&to={dateTo}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-1-6-4"
+ },
+ {
+  "id": "post_edi_ediSystem_orders_create",
+  "method": "POST",
+  "path": "/edi/{ediSystem}/orders/create",
+  "title": "API EDI (5.1, 6.4): Создание нового заказа",
+  "write": true,
+  "since": "5.1",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-1-6-4"
+ },
+ {
+  "id": "put_edi_ediSystem_orders_update",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/orders/update",
+  "title": "API EDI (5.1, 6.4): Модификация заказа",
+  "write": true,
+  "since": "5.1",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-1-6-4"
+ },
+ {
+  "id": "put_edi_ediSystem_orders_register",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/orders/register",
+  "title": "API EDI (5.1, 6.4): Проведение заказа",
+  "write": true,
+  "since": "5.1",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-1-6-4"
+ },
+ {
+  "id": "put_edi_ediSystem_orders_unregister",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/orders/unregister",
+  "title": "API EDI (5.1, 6.4): Распроведение заказа",
+  "write": true,
+  "since": "5.1",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-1-6-4"
+ },
+ {
+  "id": "put_edi_ediSystem_orders_send",
+  "method": "PUT",
+  "path": "/edi/{ediSystem}/orders/send",
+  "title": "API EDI (5.1, 6.4): Постановка заказа на отправку",
+  "write": true,
+  "since": "5.1",
+  "params": [
+   "ediSystem | GUID | Идентификатор участника EDI, подключенной к нашему REST API. Каждый участник EDI должен получить свой собственный GUID ключ - идентификатор системы EDI (EdiSyst"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/api-edi-5-1-6-4"
+ },
+ {
+  "id": "get_v2_entities_products_list",
+  "method": "GET",
+  "path": "/v2/entities/products/list",
+  "title": "Элементы номенклатуры: Получение элементов номенклатуры",
+  "write": false,
+  "since": "6.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/elementy-nomenklatury"
+ },
+ {
+  "id": "post_v2_entities_products_list",
+  "method": "POST",
+  "path": "/v2/entities/products/list",
+  "title": "Элементы номенклатуры: Получение элементов номенклатуры",
+  "write": false,
+  "since": "6.4",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/elementy-nomenklatury"
+ },
+ {
+  "id": "post_v2_entities_products_save",
+  "method": "POST",
+  "path": "/v2/entities/products/save",
+  "title": "Элементы номенклатуры: Импорт элемента номенклатуры",
+  "write": true,
+  "since": "6.1",
+  "params": [
+   "generateNomenclatureCode | Boolean | Надо ли генерировать артикул элемента номенклатуры. Необязательный. По умолчанию true",
+   "generateFastCode | Boolean | Надо ли генерировать код быстрого поиска элемента номенклатуры. Необязательный. По умолчанию true."
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/elementy-nomenklatury"
+ },
+ {
+  "id": "post_v2_entities_products_update",
+  "method": "POST",
+  "path": "/v2/entities/products/update",
+  "title": "Элементы номенклатуры: Редактирование элемента номенклатуры",
+  "write": true,
+  "since": "6.1",
+  "params": [
+   "overrideFastCode | Boolean | Перегенерировать ли код быстрого поиска элемента номенклатуры. По умолчанию false.",
+   "overrideNomenclatureCode | Boolean | Перегенерировать ли артикул элемента номенклатуры. По умолчанию false."
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/elementy-nomenklatury"
+ },
+ {
+  "id": "post_v2_entities_products_delete",
+  "method": "POST",
+  "path": "/v2/entities/products/delete",
+  "title": "Элементы номенклатуры: Удаление элементов номенклатуры",
+  "write": true,
+  "since": "6.1",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/elementy-nomenklatury"
+ },
+ {
+  "id": "post_v2_entities_products_restore",
+  "method": "POST",
+  "path": "/v2/entities/products/restore",
+  "title": "Элементы номенклатуры: Восстановление элементов номенклатуры",
+  "write": true,
+  "since": "6.1",
+  "params": [
+   "overrideNomenclatureCode | 6.4 | Boolean"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/elementy-nomenklatury"
+ },
+ {
+  "id": "post_v2_reports_olap",
+  "method": "POST",
+  "path": "/v2/reports/olap",
+  "title": "Формирование OLAP отчета в API: OLAP-отчёт v2 (тело JSON: reportType, groupByRowFields, aggregateFields, filters)",
+  "write": false,
+  "since": null,
+  "params": [
+   "key | Строка-токен, получаемый при авторизации"
+  ],
+  "query_hint": "key=[token]",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/formirovanie-olap-otcheta-v-api"
+ },
+ {
+  "id": "get_v2_cashshifts_list",
+  "method": "GET",
+  "path": "/v2/cashshifts/list",
+  "title": "Работа со сменами: Список смен",
+  "write": false,
+  "since": null,
+  "params": [
+   "openDateFrom | YYYY-MM-DD | Период открытия смены ''с'' (входит в интервал).",
+   "openDateTo | YYYY-MM-DD | Период открытия смены ''по'' (входит в интервал).",
+   "departmentId | UUID | Список ТП, если пуст, то фильтра нет.",
+   "groupId | UUID | Список групп секций, если пуст, то фильтра нет.",
+   "status | String Значение | Описание",
+   "ANY | Любая.",
+   "OPEN | Открытая.",
+   "CLOSED | Закрытая.",
+   "ACCEPTED | Принята.",
+   "UNACCEPTED | Не принята.",
+   "HASWARNINGS | Подозрительная."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/kassovye-smeny-v2"
+ },
+ {
+  "id": "get_v2_cashshifts_payments_list_sessionId",
+  "method": "GET",
+  "path": "/v2/cashshifts/payments/list/{sessionId}",
+  "title": "Работа со сменами: Выгрузка платежей, внесений, изъятий за смену",
+  "write": false,
+  "since": "5.4",
+  "params": [
+   "hideAccepted | true, false | скрыть принятые"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/kassovye-smeny-v2"
+ },
+ {
+  "id": "get_v2_cashshifts_byId_sessionId",
+  "method": "GET",
+  "path": "/v2/cashshifts/byId/{sessionId}",
+  "title": "Работа со сменами: Выгрузка кассовой смены по id",
+  "write": false,
+  "since": "5.4",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/kassovye-smeny-v2"
+ },
+ {
+  "id": "get_v2_cashshifts_closedSessionDocument_id",
+  "method": "GET",
+  "path": "/v2/cashshifts/closedSessionDocument/{id}",
+  "title": "Работа со сменами: Выгрузка документы принятия кассовой смены по id смены",
+  "write": false,
+  "since": "5.4",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/kassovye-smeny-v2"
+ },
+ {
+  "id": "post_v2_cashshifts_save",
+  "method": "POST",
+  "path": "/v2/cashshifts/save",
+  "title": "Работа со сменами: Примерный алгоритм принятия кассовой смены",
+  "write": true,
+  "since": "5.4",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/kassovye-smeny-v2"
+ },
+ {
+  "id": "get_corporation_departments",
+  "method": "GET",
+  "path": "/corporation/departments",
+  "title": "Корпорации: Иерархия подразделений",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "revisionFrom | число, номер ревизии | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_stores",
+  "method": "GET",
+  "path": "/corporation/stores",
+  "title": "Корпорации: Список складов",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "revisionFrom | -1, число | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_groups",
+  "method": "GET",
+  "path": "/corporation/groups",
+  "title": "Корпорации: Список групп и отделений",
+  "write": false,
+  "since": "4.3",
+  "params": [
+   "revisionFrom | -1, число | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_terminals",
+  "method": "GET",
+  "path": "/corporation/terminals",
+  "title": "Корпорации: Список терминалов",
+  "write": false,
+  "since": "4.3",
+  "params": [
+   "revisionFrom | -1, число | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_departments_search",
+  "method": "GET",
+  "path": "/corporation/departments/search",
+  "title": "Корпорации: Поиск подразделения",
+  "write": false,
+  "since": "3.9",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_groups_search",
+  "method": "GET",
+  "path": "/corporation/groups/search",
+  "title": "Корпорации: Поиск групп отделений",
+  "write": false,
+  "since": "4.3",
+  "params": [
+   "name | regex | Название группы",
+   "departmentId | uuid | ID подразделения"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_terminals_search",
+  "method": "GET",
+  "path": "/corporation/terminals/search",
+  "title": "Корпорации: Поиск терминала",
+  "write": false,
+  "since": "4.3",
+  "params": [
+   "name | regex | Имя терминала в том виде, как он отображается в бекофисе",
+   "computerName | regex | Имя компьютера",
+   "anonymous | false/true | Фронты имеют anonymous=false, бекофисы и системные терминалы — true."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_corporation_settings",
+  "method": "GET",
+  "path": "/corporation/settings",
+  "title": "Корпорации: Доступ",
+  "write": false,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_v2_entities_products_group_list",
+  "method": "GET",
+  "path": "/v2/entities/products/group/list",
+  "title": "Номенклатурные группы: Получение номенклатурных групп",
+  "write": false,
+  "since": "6.2",
+  "params": [
+   "includeDeleted | 6.2 | Boolean",
+   "ids | 6.2 | List<UUID>",
+   "parentIds | 6.2 | List<UUID>",
+   "revisionFrom | 6.4 | -1, число",
+   "nums | 6.2.3 | List<String>",
+   "codes | 6.2.3 | List<String>"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/nomenklaturnye-gruppy"
+ },
+ {
+  "id": "post_v2_entities_products_group_list",
+  "method": "POST",
+  "path": "/v2/entities/products/group/list",
+  "title": "Номенклатурные группы: Получение номенклатурных групп",
+  "write": false,
+  "since": "6.4",
+  "params": [
+   "includeDeleted | 6.2 | Boolean",
+   "ids | 6.2 | List<UUID>",
+   "parentIds | 6.2 | List<UUID>",
+   "revisionFrom | 6.4 | -1, число",
+   "nums | 6.2.3 | List<String>",
+   "codes | 6.2.3 | List<String>"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/nomenklaturnye-gruppy"
+ },
+ {
+  "id": "post_v2_entities_products_group_save",
+  "method": "POST",
+  "path": "/v2/entities/products/group/save",
+  "title": "Номенклатурные группы: Импорт номенклатурной группы",
+  "write": true,
+  "since": "6.2",
+  "params": [
+   "generateNomenclatureCode | Boolean | Надо ли генерировать артикул номенклатурной группы. Необязательный. По умолчанию true.",
+   "generateFastCode | Boolean | Надо ли генерировать код быстрого поиска номенклатурной группы. Необязательный. По умолчанию true."
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/nomenklaturnye-gruppy"
+ },
+ {
+  "id": "post_v2_entities_products_group_update",
+  "method": "POST",
+  "path": "/v2/entities/products/group/update",
+  "title": "Номенклатурные группы: Редактирование номенклатурной группы",
+  "write": true,
+  "since": "6.2",
+  "params": [
+   "overrideFastCode | Boolean | Перегенерировать ли код быстрого поиска номенклатурной группы. Необязательный. По умолчанию false",
+   "overrideNomenclatureCode | Boolean | Перегенерировать ли артикул номенклатурной группы. Необязательный. По умолчанию false."
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/nomenklaturnye-gruppy"
+ },
+ {
+  "id": "post_v2_entities_products_group_delete",
+  "method": "POST",
+  "path": "/v2/entities/products/group/delete",
+  "title": "Номенклатурные группы: Удаление номенклатурной группы",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/nomenklaturnye-gruppy"
+ },
+ {
+  "id": "post_v2_entities_products_group_restore",
+  "method": "POST",
+  "path": "/v2/entities/products/group/restore",
+  "title": "Номенклатурные группы: Восстановление номенклатурной группы",
+  "write": true,
+  "since": "6.2",
+  "params": [
+   "overrideNomenclatureCode | 6.4 | Boolean"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/nomenklaturnye-gruppy"
+ },
+ {
+  "id": "get_reports_olap",
+  "method": "GET",
+  "path": "/reports/olap",
+  "title": "OLAP-отчет v1: OLAP-отчет",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "report | SALES - По продажам TRANSACTIONS - По транзакциям DELIVERIES - По доставкам STOCK - Контроль хранения | Тип отчета",
+   "summary | true - вычислять итоговые значения false - не вычислять итоговые значения | Вычислять ли итоговые значения. По умолчанию выстален true. При значении false отчет строится намного быстрее. с Version (iiko) 5.3 С ",
+   "groupRow | Поля группировки, например: groupRow=WaiterName& groupRow=OpenTime | Для определения списка доступных полей см.: Описание полей OLAP отчета по продажам Описание полей OLAP отчета по проводкам Описание полей OL",
+   "groupCol | Поля для выделения значений по колонкам | Для определения списка доступных полей см.: Описание полей OLAP отчета по продажам Описание полей OLAP отчета по проводкам Описание полей OLAP отчета по доставк",
+   "agr | Поля агрегации, например: agr=DishDiscountSum&agr=VoucherNum | Для определения списка доступных полей см.: Описание полей OLAP отчета по продажам Описание полей OLAP отчета по проводкам Описание полей OLAP отчета п",
+   "from | DD.MM.YYYY | Начальная дата",
+   "to | DD.MM.YYYY | Конечная дата"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/olap-otchety-v1"
+ },
+ {
+  "id": "get_reports_delivery_consolidated",
+  "method": "GET",
+  "path": "/reports/delivery/consolidated",
+  "title": "Отчеты по доставке: Сводный отчет",
+  "write": false,
+  "since": null,
+  "params": [
+   "Параметры | Описание",
+   "department | Подразделения (Код или ИД) (department={code=\"005\"}). Если не указан, отчет будет построен для всех подразделений (Чейн)",
+   "dateFrom | Дата начала отчета (DD.MM.YYYY или YYYY-MM-DD)",
+   "dateTo | Дата окончания отчета",
+   "writeoffAccounts | Список счетов списания (код или ИД)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-dostavka-v1"
+ },
+ {
+  "id": "get_reports_delivery_couriers",
+  "method": "GET",
+  "path": "/reports/delivery/couriers",
+  "title": "Отчеты по доставке: Отчет по курьерам",
+  "write": false,
+  "since": null,
+  "params": [
+   "Параметры | Описание",
+   "department | Подразделения (Код или ИД) (department={code=\"005\"}). Если не указан, отчет будет построен для всех подразделений (Чейн)",
+   "dateFrom | Дата начала отчета (DD.MM.YYYY или YYYY-MM-DD)",
+   "dateTo | Дата окончания отчета",
+   "targetCommonTime | Целевое значение общего времени, мин. (по умолчанию - 30 мин.)",
+   "targetOnTheWayTime | Целевое значение времени в пути, мин. (по умолчанию - 0 мин.)",
+   "targetDoubledOrders | Целевое количество сдвоенных заказов за день, шт. (по умолчанию - 0 мин.)",
+   "targetTripledOrders | Целевое количество строенных заказов за день, шт. (по умолчанию - 0 мин.)",
+   "targetTotalOrders | Целевое количество заказов за день, шт (по умолчанию - 0 мин.)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-dostavka-v1"
+ },
+ {
+  "id": "get_reports_delivery_orderCycle",
+  "method": "GET",
+  "path": "/reports/delivery/orderCycle",
+  "title": "Отчеты по доставке: Цикл заказа",
+  "write": false,
+  "since": null,
+  "params": [
+   "Параметры | Описание",
+   "department | Подразделения (Код или ИД) (department={code=\"005\"}). Если не указан, отчет будет построен для всех подразделений (Чейн)",
+   "dateFrom | Дата начала отчета (DD.MM.YYYY или YYYY-MM-DD)",
+   "dateTo | Дата окончания отчета",
+   "targetPizzaTime | Целевое значение времени на столе Пицца (по умолчанию - 0 мин.)",
+   "targetCuttingTime | Целевое значение времени на столе нарезки (по умолчанию - 0 мин.)",
+   "targetOnShelfTime | Целевое значение времени на стеллаже оперативности (по умолчанию - 0 мин.)",
+   "targetInRestaurantTime | Целевое значение времени в ресторане (по умолчанию - 0 мин.)",
+   "targetOnTheWayTime | Целевое значение времени в пути (по умолчанию - 0 мин.)",
+   "targetTotalTime | Целевое значение общего времени доставки (по умолчанию - 0 мин.)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-dostavka-v1"
+ },
+ {
+  "id": "get_reports_delivery_halfHourDetailed",
+  "method": "GET",
+  "path": "/reports/delivery/halfHourDetailed",
+  "title": "Отчеты по доставке: Получасовой детальный отчет",
+  "write": false,
+  "since": null,
+  "params": [
+   "Параметры | Описание",
+   "department | Подразделения (Код или ИД) (department={code=\"005\"}). Если не указан, отчет будет построен для всех подразделений (Чейн)",
+   "dateFrom | Дата начала отчета (DD.MM.YYYY или YYYY-MM-DD)",
+   "dateTo | Дата окончания отчета"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-dostavka-v1"
+ },
+ {
+  "id": "get_reports_delivery_regions",
+  "method": "GET",
+  "path": "/reports/delivery/regions",
+  "title": "Отчеты по доставке: Отчет по регионам",
+  "write": false,
+  "since": null,
+  "params": [
+   "Параметры | Описание",
+   "department | Подразделения (Код или ИД) (department={code=\"005\"}). Если не указан, отчет будет построен для всех подразделений (Чейн)",
+   "dateFrom | Дата начала отчета (DD.MM.YYYY или YYYY-MM-DD)",
+   "dateTo | Дата окончания отчета"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-dostavka-v1"
+ },
+ {
+  "id": "get_reports_delivery_loyalty",
+  "method": "GET",
+  "path": "/reports/delivery/loyalty",
+  "title": "Отчеты по доставке: Отчет по регионам",
+  "write": false,
+  "since": null,
+  "params": [
+   "Параметры | Описание",
+   "department | Подразделения (Код или ИД) (department={code=\"005\"}). Если не указан, отчет будет построен для всех подразделений (Чейн)",
+   "dateFrom | Дата начала отчета (DD.MM.YYYY или YYYY-MM-DD)",
+   "dateTo | Дата окончания отчета",
+   "metricType | Тип метрики (AVERAGE - среднее, MINIMUM- минимальное значение, MAXIMUM - максимальное значение"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-dostavka-v1"
+ },
+ {
+  "id": "get_reports_storeOperations",
+  "method": "GET",
+  "path": "/reports/storeOperations",
+  "title": "Отчеты по складским операциям: Отчет по складским операциям",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "dateFrom | DD.MM.YYYY | Начальная дата",
+   "dateTo | DD.MM.YYYY | Конечная дата",
+   "stores | GUID | Список складов, по которым строится отчет. Если null или empty, строится по всем складам.",
+   "documentTypes | См. раздел \"Расшифровки кодов базовых типов - Типы документов\" | Типы документов, которые следует включать. Если null или пуст, включаются все документы.",
+   "productDetalization | Boolean | Если истина, отчет включает информацию по товарам, но не включает дату. Если ложь - отчет включает каждый документ одной строкой и заполняет суммы документов",
+   "showCostCorrections | Boolean | Включать ли коррекции себестоимости. Данная опция учитывается только если задан фильтр по типам документов. В противном случае коррекции включаются.",
+   "presetId | GUID | Id преднастроенного отчета. Если указан, то все настройки, кроме дат, игнорируются."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-v1"
+ },
+ {
+  "id": "get_reports_storeReportPresets",
+  "method": "GET",
+  "path": "/reports/storeReportPresets",
+  "title": "Отчеты по складским операциям: Пресеты отчетов по складским операциям",
+  "write": false,
+  "since": "3.9",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-v1"
+ },
+ {
+  "id": "get_reports_productExpense",
+  "method": "GET",
+  "path": "/reports/productExpense",
+  "title": "Отчеты по складским операциям: Расход продуктов по продажам",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "department | GUID | Подразделение",
+   "dateFrom | DD.MM.YYYY | Начальная дата",
+   "dateTo | DD.MM.YYYY | Конечная дата",
+   "hourFrom | hh | Час начала интервала выборки в сутках (по умолчанию -1, все время)",
+   "hourTo | hh | Час окончания интервала выборки в сутках (по умолчанию -1, все время)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-v1"
+ },
+ {
+  "id": "get_reports_sales",
+  "method": "GET",
+  "path": "/reports/sales",
+  "title": "Отчеты по складским операциям: Отчет по выручке",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "department | GUID | Подразделение",
+   "dateFrom | DD.MM.YYYY | Начальная дата",
+   "dateTo | DD.MM.YYYY | Конечная дата",
+   "hourFrom | hh | Час начала интервала выборки в сутках (по умолчанию -1, все время), по умолчанию -1",
+   "hourTo | hh | Час окончания интервала выборки в сутках (по умолчанию -1, все время), по умолчанию -1",
+   "dishDetails | Boolean | Включать ли разбивку по блюдам (true/false), по умолчанию false",
+   "allRevenue | Boolean | Фильтрация по типам оплат (true - все типы, false - только выручка), по умолчанию true"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-v1"
+ },
+ {
+  "id": "get_reports_monthlyIncomePlan",
+  "method": "GET",
+  "path": "/reports/monthlyIncomePlan",
+  "title": "Отчеты по складским операциям: План по выручке за день",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "department | GUID | Подразделение",
+   "dateFrom | DD.MM.YYYY | Начальная дата",
+   "dateTo | DD.MM.YYYY | Конечная дата"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-v1"
+ },
+ {
+  "id": "get_reports_ingredientEntry",
+  "method": "GET",
+  "path": "/reports/ingredientEntry",
+  "title": "Отчеты по складским операциям: Отчет о вхождении товара в блюдо",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "department | GUID | Подразделение",
+   "date | DD.MM.YYYY | На какую дату",
+   "product | DD.MM.YYYY | Id продукта",
+   "productArticle | Строка | Артикул продукта (приоритет поиска: productArticle, product )",
+   "includeSubtree | Boolean | Включать ли в отчет строки поддеревьев (по умолчанию false)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-v1"
+ },
+ {
+  "id": "get_v2_reports_balance_counteragents",
+  "method": "GET",
+  "path": "/v2/reports/balance/counteragents",
+  "title": "Примеры отчетов: Балансы по счетам, контрагентам и подразделениям",
+  "write": false,
+  "since": "5.2",
+  "params": [
+   "П араметр | Описание",
+   "timestamp | учетная-дата время отчета в формате yyyy-MM-dd'T'HH:mm:ss (обязательный)",
+   "account | id счета для фильтрации (необязательный, можно указать несколько)",
+   "counteragent | id контрагента для фильтрации (необязательный, можно указать несколько)",
+   "department | id подразделения для фильтрации (необязательный, можно указать несколько)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-vv2"
+ },
+ {
+  "id": "get_v2_reports_balance_stores",
+  "method": "GET",
+  "path": "/v2/reports/balance/stores",
+  "title": "Примеры отчетов: Остатки на складах",
+  "write": false,
+  "since": "5.2",
+  "params": [
+   "timestamp | учетная-дата время отчета в формате yyyy-MM-dd'T'HH:mm:ss (обязательный)",
+   "department | id подразделения для фильтрации (необязательный, можно указать несколько)",
+   "store | id склада для фильтрации (необязательный, можно указать несколько)",
+   "product | id элемента номенклатуры для фильтрации (необязательный, можно указать несколько)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-vv2"
+ },
+ {
+  "id": "get_v2_reports_egais_marks_list",
+  "method": "GET",
+  "path": "/v2/reports/egais/marks/list",
+  "title": "Примеры отчетов: Получение обновлений состояния на 3 регистре",
+  "write": false,
+  "since": "7.4",
+  "params": [
+   "fsRarId | List<String> | Нет, по умолчанию возвращаются данные для всех организаций.",
+   "revisionFrom | int | Нет, по умолчанию -1"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/otchety-vv2"
+ },
+ {
+  "id": "get_v2_entities_periodSchedules",
+  "method": "GET",
+  "path": "/v2/entities/periodSchedules",
+  "title": "Периоды действия: Получение расписаний",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeleted | Boolean | Включать ли в ответ удаленные элементы. По умолчанию false.",
+   "id | List<UUID> | Список идентификаторов расписаний, которые требуется получить. Если не задано, то фильтрации по идентификаторам нет.",
+   "revisionFrom | Integer | В ответе будут сущности с ревизией выше данной. По умолчанию '-1'."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/periody-deystviya"
+ },
+ {
+  "id": "get_v2_entities_periodSchedules_byId",
+  "method": "GET",
+  "path": "/v2/entities/periodSchedules/byId",
+  "title": "Периоды действия: Получение расписания по идентификатору",
+  "write": false,
+  "since": null,
+  "params": [
+   "id | UUID | Идентификатор расписания."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/periody-deystviya"
+ },
+ {
+  "id": "get_v2_entities_products_category_list",
+  "method": "GET",
+  "path": "/v2/entities/products/category/list",
+  "title": "Пользовательские категории: Получение пользовательских категорий (GET)",
+  "write": false,
+  "since": "6.2",
+  "params": [
+   "includeDeleted | Boolean | Включать ли в результат удаленные элементы. По умолчанию false.",
+   "ids | List<UUID> | Возвращаемые элементы должны иметь id из этого списка.",
+   "revisionFrom | -1, число | Номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/polzovatelskie-kategorii"
+ },
+ {
+  "id": "post_v2_entities_products_category_list",
+  "method": "POST",
+  "path": "/v2/entities/products/category/list",
+  "title": "Пользовательские категории: Получение пользовательских категорий (POST)",
+  "write": false,
+  "since": "6.4",
+  "params": [
+   "includeDeleted | 6.4 | Boolean",
+   "ids | 6.4 | List<UUID>",
+   "revisionFrom | 6.4 | -1, число"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/polzovatelskie-kategorii"
+ },
+ {
+  "id": "post_v2_entities_products_category_save",
+  "method": "POST",
+  "path": "/v2/entities/products/category/save",
+  "title": "Пользовательские категории: Импорт пользовательской категории",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/polzovatelskie-kategorii"
+ },
+ {
+  "id": "post_v2_entities_products_category_update",
+  "method": "POST",
+  "path": "/v2/entities/products/category/update",
+  "title": "Пользовательские категории: Редактирование пользовательской категории",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/polzovatelskie-kategorii"
+ },
+ {
+  "id": "post_v2_entities_products_category_delete",
+  "method": "POST",
+  "path": "/v2/entities/products/category/delete",
+  "title": "Пользовательские категории: Удаление пользовательской категории",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/polzovatelskie-kategorii"
+ },
+ {
+  "id": "post_v2_entities_products_category_restore",
+  "method": "POST",
+  "path": "/v2/entities/products/category/restore",
+  "title": "Пользовательские категории: Восстановление пользовательской категории",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/polzovatelskie-kategorii"
+ },
+ {
+  "id": "get_v2_reports_olap_presets",
+  "method": "GET",
+  "path": "/v2/reports/olap/presets",
+  "title": "Преднастроенные OLAP-отчеты: Список преднастроенных не удаленных отчетов (конфигураций)",
+  "write": false,
+  "since": "4.2",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prednastroennye-olap-otchety-vv2"
+ },
+ {
+  "id": "get_v2_reports_olap_presets_presetType",
+  "method": "GET",
+  "path": "/v2/reports/olap/presets/{presetType}",
+  "title": "Преднастроенные OLAP-отчеты: Список преднастроенных не удаленных отчетов (конфигураций), отфильтрованных по типу OLAP-отчетов",
+  "write": false,
+  "since": "4.2",
+  "params": [
+   "presetType | [ stock , sales , transactions , deliveries ]- типы OLAP-отчетов (контроль хранения остатков, продажи, проводки, доставка)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prednastroennye-olap-otchety-vv2"
+ },
+ {
+  "id": "get_v2_reports_olap_byPresetId_presetId",
+  "method": "GET",
+  "path": "/v2/reports/olap/byPresetId/{presetId}",
+  "title": "Преднастроенные OLAP-отчеты: Получение отчета по сохраненной конфигурации (по ИД)",
+  "write": false,
+  "since": "4.2",
+  "params": [
+   "presetId | UUID пресета (обязательный)",
+   "summary | Boolean. Вычислять итоговое значение. По умолчанию выставлен в true. С Version (iiko) 5.3",
+   "dateFrom | дата в формате YYYY-MM-DDThh:mm:ss (необязательный, включена в период)",
+   "dateTo | дата в формате YYYY-MM-DDThh:mm:ss (необязательный, не включена в период)",
+   "key | Токен"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prednastroennye-olap-otchety-vv2"
+ },
+ {
+  "id": "get_v2_documents_menuChange",
+  "method": "GET",
+  "path": "/v2/documents/menuChange",
+  "title": "Работа с приказами: Выгрузка приказов",
+  "write": false,
+  "since": null,
+  "params": [
+   "dateFrom | String | Начало временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "dateTo | String | Конец временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "status | Enum | Статус документа. Если не задан, то все.",
+   "revisionFrom | Integer | В ответе будут сущности с ревизией выше данной. По умолчанию '-1'."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prikazy"
+ },
+ {
+  "id": "get_v2_documents_menuChange_byId",
+  "method": "GET",
+  "path": "/v2/documents/menuChange/byId",
+  "title": "Работа с приказами: Выгрузка приказа по идентификатору",
+  "write": false,
+  "since": null,
+  "params": [
+   "id | UUID | Идентификатор приказа."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prikazy"
+ },
+ {
+  "id": "get_v2_documents_menuChange_byNumber",
+  "method": "GET",
+  "path": "/v2/documents/menuChange/byNumber",
+  "title": "Работа с приказами: Выгрузка приказов по номеру",
+  "write": false,
+  "since": null,
+  "params": [
+   "documentNumber | String | Номер документа ."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prikazy"
+ },
+ {
+  "id": "post_v2_documents_menuChange",
+  "method": "POST",
+  "path": "/v2/documents/menuChange",
+  "title": "Работа с приказами: Создание/редактирование приказа",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/prikazy"
+ },
+ {
+  "id": "get_v2_entities_quickLabels_list",
+  "method": "GET",
+  "path": "/v2/entities/quickLabels/list",
+  "title": "Работа с быстрым меню: Получение списка быстрых меню (GET)",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeleted | boolean | Включать ли в ответ удаленные быстрые меню. По умолчанию false.",
+   "revisionFrom | Integer | Номер ревизии, начиная с которой необходимо отфильтровать сущности.",
+   "id | List<UUID> | Возвращаемые быстрые меню должны иметь id из этого списка.",
+   "departmentId | List<UUID> | Возвращаемые быстрые меню должны принадлежать подразделению, у которого id из этого списка.",
+   "sectionId | List<UUID> | Возвращаемые быстрые меню должны принадлежать отделению, у которого id из этого списка. Может содержать null. См. примеры."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-bystrym-menyu"
+ },
+ {
+  "id": "post_v2_entities_quickLabels_list",
+  "method": "POST",
+  "path": "/v2/entities/quickLabels/list",
+  "title": "Работа с быстрым меню: Получение списка быстрых меню (POST)",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeleted | boolean | Включать ли в ответ удаленные быстрые меню. По умолчанию false.",
+   "revisionFrom | Integer | Номер ревизии, начиная с которой необходимо отфильтровать сущности.",
+   "id | List<UUID> | Возвращаемые быстрые меню должны иметь id из этого списка.",
+   "departmentId | List<UUID> | Возвращаемые быстрые меню должны принадлежать подразделению, у которого id из этого списка.",
+   "sectionId | List<UUID> | Возвращаемые быстрые меню должны принадлежать отделению, у которого id из этого списка. Может содержать null. См. примеры."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-bystrym-menyu"
+ },
+ {
+  "id": "post_v2_entities_quickLabels_save",
+  "method": "POST",
+  "path": "/v2/entities/quickLabels/save",
+  "title": "Работа с быстрым меню: Создание быстрого меню",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-bystrym-menyu"
+ },
+ {
+  "id": "post_v2_entities_quickLabels_update",
+  "method": "POST",
+  "path": "/v2/entities/quickLabels/update",
+  "title": "Работа с быстрым меню: Запрос",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-bystrym-menyu"
+ },
+ {
+  "id": "get_employees_waiterTeams",
+  "method": "GET",
+  "path": "/employees/waiterTeams",
+  "title": "Работа с данными бригад: Вывести список всех бригад",
+  "write": false,
+  "since": "8.1",
+  "params": [
+   "includeDeleted | true/false | false",
+   "revisionFrom | число, номер ревизии | -1"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_waiterTeams_byDepartment_departmentUUID",
+  "method": "GET",
+  "path": "/employees/waiterTeams/byDepartment/{departmentUUID}",
+  "title": "Работа с данными бригад: Вывести список бригад по подразделению",
+  "write": false,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_waiterTeams_byCode_teamCode",
+  "method": "GET",
+  "path": "/employees/waiterTeams/byCode/{teamCode}",
+  "title": "Работа с данными бригад: Вывести список бригад по коду",
+  "write": false,
+  "since": "8.1",
+  "params": [
+   "includeDeleted | true/false | false"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_waiterTeams_byId_teamUUID",
+  "method": "GET",
+  "path": "/employees/waiterTeams/byId/{teamUUID}",
+  "title": "Работа с данными бригад: Вывести бригаду по id",
+  "write": false,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_waiterTeams_search",
+  "method": "GET",
+  "path": "/employees/waiterTeams/search",
+  "title": "Работа с данными бригад: Поиск бригад по параметрам",
+  "write": false,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "{param1}={regexp}&{param2}={regexp}&includeDeleted={true/false}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "put_employees_waiterTeams_byCode_teamCode",
+  "method": "PUT",
+  "path": "/employees/waiterTeams/byCode/{teamCode}",
+  "title": "Работа с данными бригад: Добавить бригаду по коду",
+  "write": true,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "put_employees_waiterTeams_byId_UUID",
+  "method": "PUT",
+  "path": "/employees/waiterTeams/byId/{UUID}",
+  "title": "Работа с данными бригад: Добавить или заместить бригаду по id",
+  "write": true,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "post_employees_waiterTeams_byId_UUID",
+  "method": "POST",
+  "path": "/employees/waiterTeams/byId/{UUID}",
+  "title": "Работа с данными бригад: Добавить или заместить бригаду по id",
+  "write": true,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "delete_employees_waiterTeams_byId_teamUUID",
+  "method": "DELETE",
+  "path": "/employees/waiterTeams/byId/{teamUUID}",
+  "title": "Работа с данными бригад: Удалить бригаду",
+  "write": true,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "put_employees_waiterTeams_assignments",
+  "method": "PUT",
+  "path": "/employees/waiterTeams/assignments",
+  "title": "Работа с данными бригад: Назначение сотрудников в бригады",
+  "write": true,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_waiterTeams_assignments",
+  "method": "GET",
+  "path": "/employees/waiterTeams/assignments",
+  "title": "Работа с данными бригад: Просмотр назначений сотрудников в бригады во всех подразделениях (запрос выполняется на chain)",
+  "write": false,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_waiterTeams_assignments_byDepartment_departmentId",
+  "method": "GET",
+  "path": "/employees/waiterTeams/assignments/byDepartment/{departmentId}",
+  "title": "Работа с данными бригад: Просмотр назначений сотрудников в бригады в подразделении",
+  "write": false,
+  "since": "8.1",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-brigad"
+ },
+ {
+  "id": "get_employees_roles",
+  "method": "GET",
+  "path": "/employees/roles",
+  "title": "Работа с данными должностей: Список должностей",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-dolzhnostey"
+ },
+ {
+  "id": "get_employees_salary_byId_employeeUUID",
+  "method": "GET",
+  "path": "/employees/salary/byId/{employeeUUID}",
+  "title": "Работа с данными оклада: Получение оклада по ID сотрудника",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-oklada"
+ },
+ {
+  "id": "get_employees_salary_byId_employeeUUID_YYYY_MM_DD",
+  "method": "GET",
+  "path": "/employees/salary/byId/{employeeUUID}/{YYYY-MM-DD}",
+  "title": "Работа с данными оклада: Получение оклада по ID сотрудника на дату",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-oklada"
+ },
+ {
+  "id": "get_employees_salary",
+  "method": "GET",
+  "path": "/employees/salary",
+  "title": "Работа с данными оклада: Список окладов",
+  "write": false,
+  "since": null,
+  "params": [
+   "revisionFrom | число, номер ревизии | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-oklada"
+ },
+ {
+  "id": "post_employees_salary_byId_employeeUUID_YYYY_MM_DD",
+  "method": "POST",
+  "path": "/employees/salary/byId/{employeeUUID}/{YYYY-MM-DD}",
+  "title": "Работа с данными оклада: Установка оклада",
+  "write": true,
+  "since": "4.0",
+  "params": [
+   "payment | Сумма оклада",
+   "{employeeUUID} | id пользователя",
+   "{YYYY-MM-DD} | Дата начала действия оклада"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-oklada"
+ },
+ {
+  "id": "get_employees_schedule_types",
+  "method": "GET",
+  "path": "/employees/schedule/types",
+  "title": "Работа с данными смены и расписаний: Получение типов смен",
+  "write": false,
+  "since": "2.5",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees_schedule",
+  "method": "GET",
+  "path": "/employees/schedule",
+  "title": "Работа с данными смены и расписаний: Получение смен",
+  "write": false,
+  "since": "2.5",
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате.",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees_schedule_byEmployee_employeeUUID",
+  "method": "GET",
+  "path": "/employees/schedule/byEmployee/{employeeUUID}",
+  "title": "Работа с данными смены и расписаний: Получение смен",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате.",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees_schedule_byDepartment_departmentCode",
+  "method": "GET",
+  "path": "/employees/schedule/byDepartment/{departmentCode}",
+  "title": "Работа с данными смены и расписаний: Получение смен",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате.",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees_schedule_byDepartment_departmentCode_byEmployee_employeeUUID",
+  "method": "GET",
+  "path": "/employees/schedule/byDepartment/{departmentCode}/byEmployee/{employeeUUID}",
+  "title": "Работа с данными смены и расписаний: Получение смен",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате.",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees_schedule_department_departmentId",
+  "method": "GET",
+  "path": "/employees/schedule/department/{departmentId}",
+  "title": "Работа с данными смены и расписаний: Получение смен",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате.",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees_schedule_department_departmentId_byEmployee_employeeUUID",
+  "method": "GET",
+  "path": "/employees/schedule/department/{departmentId}/byEmployee/{employeeUUID}",
+  "title": "Работа с данными смены и расписаний: Получение смен",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате.",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "post_employees_schedule_create",
+  "method": "POST",
+  "path": "/employees/schedule/create",
+  "title": "Работа с данными смены и расписаний: Создание или обновление смены",
+  "write": true,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "post_employees_schedule_update",
+  "method": "POST",
+  "path": "/employees/schedule/update",
+  "title": "Работа с данными смены и расписаний: Создание или обновление смены",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "delete_employees_schedule_byId_scheduleUUID",
+  "method": "DELETE",
+  "path": "/employees/schedule/byId/{scheduleUUID}",
+  "title": "Работа с данными смены и расписаний: Удаление смены",
+  "write": true,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-smeny-i-raspisaniy"
+ },
+ {
+  "id": "get_employees",
+  "method": "GET",
+  "path": "/employees",
+  "title": "Работа с данными сотрудников: Список активных",
+  "write": false,
+  "since": "4.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "get_employees_byDepartment_departmentCode",
+  "method": "GET",
+  "path": "/employees/byDepartment/{departmentCode}",
+  "title": "Работа с данными сотрудников: Список по подразделению",
+  "write": false,
+  "since": "4.0",
+  "params": [
+   "includeDeleted (с 5.0) | Возвращать и действующих, и удаленных сотрудников"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "get_employees_byId_employeeUUID",
+  "method": "GET",
+  "path": "/employees/byId/{employeeUUID}",
+  "title": "Работа с данными сотрудников: Сотрудник по ID",
+  "write": false,
+  "since": "4.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "get_employees_byCode_employeeCode",
+  "method": "GET",
+  "path": "/employees/byCode/{employeeCode}",
+  "title": "Работа с данными сотрудников: Сотрудник по коду",
+  "write": false,
+  "since": "4.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "get_employees_search",
+  "method": "GET",
+  "path": "/employees/search",
+  "title": "Работа с данными сотрудников: Поиск сотрудника",
+  "write": false,
+  "since": "4.0",
+  "params": [
+   "Параметры | Описание",
+   "address cardNumber cellPhone client code email employee firstName lastName login mainRoleCode middleName name note phone supplier | Регулярное выражение По любому из текстовых или булевых полей в dto (см. список в 1 стол",
+   "includeDeleted (с 5.0) | Возвращать и действующих, и удаленных сотрудников"
+  ],
+  "query_hint": "firstName={regexp}&middleName={regexp}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "put_employees_byId_UUID",
+  "method": "PUT",
+  "path": "/employees/byId/{UUID}",
+  "title": "Работа с данными сотрудников: Добавить или заменить сотрудника целиком (по id), тело XML",
+  "write": true,
+  "since": "4.0",
+  "params": [
+   "Copy Code Код",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?> <employee> <code>6</code> <name>АPIbyId</name> <login/> <mainRoleCode>CS1</mainRoleCode> <roleCodes>CS1"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "put_employees_byCode_employeeCode",
+  "method": "PUT",
+  "path": "/employees/byCode/{employeeCode}",
+  "title": "Работа с данными сотрудников: Добавить сотрудника (по коду)",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "post_employees_byId_employeeUUID",
+  "method": "POST",
+  "path": "/employees/byId/{employeeUUID}",
+  "title": "Работа с данными сотрудников: Изменить/добавить сотрудника (по id)",
+  "write": true,
+  "since": "4.0",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "delete_employees_byId_employeeUUID",
+  "method": "DELETE",
+  "path": "/employees/byId/{employeeUUID}",
+  "title": "Работа с данными сотрудников: Удалить сотрудника",
+  "write": true,
+  "since": "4.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-sotrudnikovv"
+ },
+ {
+  "id": "get_employees_attendance_types",
+  "method": "GET",
+  "path": "/employees/attendance/types",
+  "title": "Работа с данными явок: Получение типов явок",
+  "write": false,
+  "since": "2.5",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_attendance",
+  "method": "GET",
+  "path": "/employees/attendance",
+  "title": "Работа с данными явок: Получение явок",
+  "write": false,
+  "since": "2.5",
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате. У сотрудников, работающих по распис",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_attendance_byEmployee_employeeUUID",
+  "method": "GET",
+  "path": "/employees/attendance/byEmployee/{employeeUUID}",
+  "title": "Работа с данными явок: Получение явок",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате. У сотрудников, работающих по распис",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_attendance_byDepartment_departmentCode",
+  "method": "GET",
+  "path": "/employees/attendance/byDepartment/{departmentCode}",
+  "title": "Работа с данными явок: Получение явок",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате. У сотрудников, работающих по распис",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_attendance_byDepartment_departmentCode_byEmployee_employeeUUID",
+  "method": "GET",
+  "path": "/employees/attendance/byDepartment/{departmentCode}/byEmployee/{employeeUUID}",
+  "title": "Работа с данными явок: Получение явок",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате. У сотрудников, работающих по распис",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_attendance_department_departmentId",
+  "method": "GET",
+  "path": "/employees/attendance/department/{departmentId}",
+  "title": "Работа с данными явок: Получение явок",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате. У сотрудников, работающих по распис",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_attendance_department_departmentId_byEmployee_employeeUUID",
+  "method": "GET",
+  "path": "/employees/attendance/department/{departmentId}/byEmployee/{employeeUUID}",
+  "title": "Работа с данными явок: Получение явок",
+  "write": false,
+  "since": null,
+  "params": [
+   "from | дата начала отчета в формате YYYY-MM-DD",
+   "to | дата окончания отчета (включающая) в формате YYYY-MM-DD",
+   "employeeUUID | ID сотрудника",
+   "departmentCode | код подразделения (тот, который используется при регистрации iikoRMS в iikoChain)",
+   "departmentId | UUID идентификатор подразделения",
+   "withPaymentDetails | (начиная с 5.0) если true, ко сменам добавляется информация об отработанном времени и начисленной по явкам заработной плате. У сотрудников, работающих по распис",
+   "revisionFrom | номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (неревизионный"
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&withPaymentDetails={true/false}&revisionFrom=-1",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "post_employees_attendance_create",
+  "method": "POST",
+  "path": "/employees/attendance/create",
+  "title": "Работа с данными явок: Создание или обновление явки",
+  "write": true,
+  "since": "2.5",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "post_employees_attendance_update",
+  "method": "POST",
+  "path": "/employees/attendance/update",
+  "title": "Работа с данными явок: Создание или обновление явки",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "delete_employees_attendance_byId_attendanceUUID",
+  "method": "DELETE",
+  "path": "/employees/attendance/byId/{attendanceUUID}",
+  "title": "Работа с данными явок: Удаление явки",
+  "write": true,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_employees_availability_list",
+  "method": "GET",
+  "path": "/employees/availability/list",
+  "title": "Работа с данными явок: Получить доступность сотрудников",
+  "write": false,
+  "since": "5.0",
+  "params": [
+   "from | Дата начала отчета (включающая).",
+   "to | Дата окончания отчета (исключающая). Внимание! Отрезки доступности будут сформированы по расписаниям на весь запрошенный интервал, то есть, следует использовать",
+   "department | Id подразделения сотрудника для фильтрации. Можно задать параметр несколько раз. Если не задан ни один, отображаются данные по сотрудникам всех подразделений.",
+   "role | Id должности сотрудника для фильтрации. Можно задать параметр несколько раз. Если не задан ни один, отображаются данные по сотрудникам всех должностей.",
+   "user | Id сотрудника для фильтрации. Можно задать параметр несколько раз. Если не задан, отображаются данные по всем сотрудникам."
+  ],
+  "query_hint": "from={YYYY-MM-DD}&to={YYYY-MM-DD}&department={departmentUUID}&role={roleUUID}&user={userUUID}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-dannymi-yavok"
+ },
+ {
+  "id": "get_v2_images_load",
+  "method": "GET",
+  "path": "/v2/images/load",
+  "title": "Работа с изображениями: Выгрузка изображения",
+  "write": false,
+  "since": "6.2",
+  "params": [
+   "imageId | UUID | UUID запрашиваемого изображения."
+  ],
+  "query_hint": "imageId={imageId}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-izobrazheniyami"
+ },
+ {
+  "id": "post_v2_images_save",
+  "method": "POST",
+  "path": "/v2/images/save",
+  "title": "Работа с изображениями: Импорт изображений",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-izobrazheniyami"
+ },
+ {
+  "id": "post_v2_images_delete",
+  "method": "POST",
+  "path": "/v2/images/delete",
+  "title": "Работа с изображениями: Удаление изображений",
+  "write": true,
+  "since": "6.2",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-izobrazheniyami"
+ },
+ {
+  "id": "get_v2_entities_payInOutTypes_list",
+  "method": "GET",
+  "path": "/v2/entities/payInOutTypes/list",
+  "title": "Работа с изъятиями: Получение типов внесений и изъятий",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeleted | Boolean | ",
+   "revisionFrom | -1, число | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-izyatiyami"
+ },
+ {
+  "id": "post_v2_payInOuts_addPayOut",
+  "method": "POST",
+  "path": "/v2/payInOuts/addPayOut",
+  "title": "Работа с изъятиями: Совершить изъятие / Изъятие. Платёжная ведомость / Изъятие. Аванс поставщику",
+  "write": true,
+  "since": "6.0",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-izyatiyami"
+ },
+ {
+  "id": "get_v2_payrolls_list",
+  "method": "GET",
+  "path": "/v2/payrolls/list",
+  "title": "Работа с изъятиями: Получение платежных ведомостей",
+  "write": false,
+  "since": "6.0",
+  "params": [
+   "dateFrom | String | Начало периода в формате yyyy-MM-dd, включительно.",
+   "dateTo | String | Окончание периода в формате yyyy-MM-dd, включительно.",
+   "department | UUID | Guid торгового предприятия. в базе iiko.",
+   "includeDeleted | Boolean | Включая удаленные (по умолчанию false)."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-izyatiyami"
+ },
+ {
+  "id": "get_suppliers",
+  "method": "GET",
+  "path": "/suppliers",
+  "title": "Работа с поставщиками: Список поставщиков",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "revisionFrom | число, номер ревизии | с 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-postavschikami"
+ },
+ {
+  "id": "get_suppliers_search",
+  "method": "GET",
+  "path": "/suppliers/search",
+  "title": "Работа с поставщиками: Поиск поставщика",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "name | поле Имя в системе",
+   "code | поле Таб.номер/Код",
+   "phone | поле Телефон",
+   "cellPhone | поле Мобильный телефон",
+   "firstName | поле Имя",
+   "middleName | поле Отчество",
+   "lastName | поле Фамилия",
+   "email | поле e-mail",
+   "cardNumber | поле Номер карты (вкладка Дополнительные сведения)",
+   "taxpayerIdNumber | поле ИНН (вкладка Юр.лицо)"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-postavschikami"
+ },
+ {
+  "id": "get_suppliers_code_pricelist",
+  "method": "GET",
+  "path": "/suppliers/{code}/pricelist",
+  "title": "Работа с поставщиками: Прайс-лист поставщика",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "date | DD.MM.YYYY | Дата начала действия прайс-листа, необязательный. Если параметр не указан, возвращается последний прайс-лист."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-postavschikami"
+ },
+ {
+  "id": "get_v2_entities_productScales",
+  "method": "GET",
+  "path": "/v2/entities/productScales",
+  "title": "Работа со шкалой и размерами: Получение шкал размеров (GET)",
+  "write": false,
+  "since": null,
+  "params": [
+   "ids | List<UUID> | Включать ли в ответ удаленные элементы. По умолчанию false.",
+   "includeDeleted | Boolean | Включать ли в ответ удаленные элементы. По умолчанию false."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_productScales",
+  "method": "POST",
+  "path": "/v2/entities/productScales",
+  "title": "Работа со шкалой и размерами: Получение шкал размеров (POST)",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "get_v2_entities_productScales_productScaleId",
+  "method": "GET",
+  "path": "/v2/entities/productScales/{productScaleId}",
+  "title": "Работа со шкалой и размерами: Получение шкалы размеров по id",
+  "write": false,
+  "since": null,
+  "params": [
+   "productScaleId | UUID | UUID шкалы."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_productScales_save",
+  "method": "POST",
+  "path": "/v2/entities/productScales/save",
+  "title": "Работа со шкалой и размерами: Создание шкалы",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_productScales_update",
+  "method": "POST",
+  "path": "/v2/entities/productScales/update",
+  "title": "Работа со шкалой и размерами: Редактирование шкалы",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_productScales_delete",
+  "method": "POST",
+  "path": "/v2/entities/productScales/delete",
+  "title": "Работа со шкалой и размерами: Удаление шкал",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_productScales_restore",
+  "method": "POST",
+  "path": "/v2/entities/productScales/restore",
+  "title": "Работа со шкалой и размерами: Восстановление шкал",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "get_v2_entities_products_productId_productScale",
+  "method": "GET",
+  "path": "/v2/entities/products/{productId}/productScale",
+  "title": "Работа со шкалой и размерами: Получение шкалы с коэффициентами и доступностью размеров",
+  "write": false,
+  "since": null,
+  "params": [
+   "productId | UUID | UUID продукта."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "get_v2_entities_products_productScales",
+  "method": "GET",
+  "path": "/v2/entities/products/productScales",
+  "title": "Работа со шкалой и размерами: Получение шкал с коэффициентами и доступностью размеров по списку продуктов (GET)",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeletedProducts | Boolean | Включать ли в результат шкалы для удалённых продуктов. По умолчанию - false.",
+   "productId | UUID | UUID продукта. Если не задать, то возвращаются шкалы для всех не удалённых продуктов."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_products_productScales",
+  "method": "POST",
+  "path": "/v2/entities/products/productScales",
+  "title": "Работа со шкалой и размерами: Получение шкал с коэффициентами и доступностью размеров по списку продуктов (POST)",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeletedProducts | Boolean | Включать ли в результат шкалы для удалённых продуктов. По умолчанию - false.",
+   "productId | UUID | UUID продукта. Если не задать, то возвращаются шкалы для всех не удалённых продуктов."
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_v2_entities_products_productId_productScale",
+  "method": "POST",
+  "path": "/v2/entities/products/{productId}/productScale",
+  "title": "Работа со шкалой и размерами: Задание/редактирование шкалы с доступностью и коэффициентами для размеров",
+  "write": true,
+  "since": null,
+  "params": [
+   "productId | UUID | UUID продукта"
+  ],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "delete_v2_entities_products_productId_productScale",
+  "method": "DELETE",
+  "path": "/v2/entities/products/{productId}/productScale",
+  "title": "Работа со шкалой и размерами: Удаление шкалы размеров у продукта",
+  "write": true,
+  "since": null,
+  "params": [
+   "productId | UUID | UUID продукта"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-so-shkaloy-i-razmerami"
+ },
+ {
+  "id": "post_documents_unprocess_incomingInvoice",
+  "method": "POST",
+  "path": "/documents/unprocess/incomingInvoice",
+  "title": "Распроведение приходной накладной",
+  "write": true,
+  "since": "7.7",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rasprovedenie-prikhodnoy-i-raskhodnoy-nakladnoy"
+ },
+ {
+  "id": "post_documents_unprocess_outgoingInvoice",
+  "method": "POST",
+  "path": "/documents/unprocess/outgoingInvoice",
+  "title": "Распроведение расходной накладной",
+  "write": true,
+  "since": "7.7",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rasprovedenie-prikhodnoy-i-raskhodnoy-nakladnoy"
+ },
+ {
+  "id": "get_entities_accounts_list",
+  "method": "GET",
+  "path": "/entities/accounts/list",
+  "title": "Счета: Получение списка счетов",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeleted | true, false | 5.4",
+   "revisionFrom | -1 | 6.4"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/scheta"
+ },
+ {
+  "id": "get_events",
+  "method": "GET",
+  "path": "/events",
+  "title": "События: Список событий",
+  "write": false,
+  "since": "3.9",
+  "params": [
+   "from_time | yyyy-MM-ddTHH:mm:ss.SSS | Время с которого запрашиваются события, в формате ISO: yyyy-MM-ddTHH:mm:ss.SSS , по умолчанию – начало текущих суток",
+   "to_time | yyyy-MM-ddTHH:mm:ss.SSS | Время по которое (не включительно) запрашиваются события в формате ISO: yyyy-MM-ddTHH:mm:ss.SSS ,, по умолчанию граница не установлена",
+   "from_rev | Число | Ревизия, с которой запрашиваются события, число. Каждый ответ содержит тэг revision, значение которого соответствует ревизии, по которую включительно отданы соб"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/sobytiya"
+ },
+ {
+  "id": "post_events",
+  "method": "POST",
+  "path": "/events",
+  "title": "События: Список событий по фильтру событий и номеру заказа",
+  "write": false,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/sobytiya"
+ },
+ {
+  "id": "post_events_add",
+  "method": "POST",
+  "path": "/events/add",
+  "title": "События: Сохранение событий",
+  "write": true,
+  "since": "8.0.3",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/sobytiya"
+ },
+ {
+  "id": "get_events_metadata",
+  "method": "GET",
+  "path": "/events/metadata",
+  "title": "События: Дерево событий",
+  "write": false,
+  "since": "3.9",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/sobytiya"
+ },
+ {
+  "id": "post_events_metadata",
+  "method": "POST",
+  "path": "/events/metadata",
+  "title": "События: Дерево событий по фильтру",
+  "write": false,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/sobytiya"
+ },
+ {
+  "id": "get_events_sessions",
+  "method": "GET",
+  "path": "/events/sessions",
+  "title": "События: Информация о кассовых сменах",
+  "write": false,
+  "since": "5.0",
+  "params": [
+   "from_time | yyyy-MM-ddTHH:mm:ss.SSS | Время с которого запрашиваются данные по кассовым сменам, в формате ISO: yyyy-MM-ddTHH:mm:ss.SSS.",
+   "to_time | yyyy-MM-ddTHH:mm:ss.SSS | Время по которое (не включительно) запрашиваются данные по кассовым сменам в формате ISO: yyyy-MM-ddTHH:mm:ss.SSS ,"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/sobytiya"
+ },
+ {
+  "id": "get_v2_entities_list",
+  "method": "GET",
+  "path": "/v2/entities/list",
+  "title": "Справочники: Получение справочной информации",
+  "write": false,
+  "since": "5.0",
+  "params": [
+   "rootType | Account | Название",
+   "Account | 5.0 | Счет (в том числе склады)",
+   "AccountingCategory | 5.0 | Бухгалтерская категория номенклатуры",
+   "AlcoholClass | 5.0 | Класс алкогольной продукции",
+   "AllergenGroup | 7.1.2 | Группа аллергенов",
+   "AttendanceType | 6.4 | Тип явки сотрудника",
+   "Conception | 7.8.1 | Концепция",
+   "CookingPlaceType | 7.0.2 | Тип места приготовления",
+   "DiscountType | 5.0 | Тип скидки",
+   "MeasureUnit | 5.0 | Единица измерения",
+   "OrderType | 6.4 | Тип заказа",
+   "PaymentType | 5.0 | Тип оплаты",
+   "ProductCategory | 5.0 | Пользовательская категория номенклатуры",
+   "ProductScale | 6.4 | Шкала размеров",
+   "ProductSize | 6.4 | Размер продукта",
+   "ScheduleType | 6.4 | Тип смены",
+   "TaxCategory | 6.2.2 | Налоговая категория"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/spravochniki"
+ },
+ {
+  "id": "get_v2_entities_entityType_ids",
+  "method": "GET",
+  "path": "/v2/entities/{entityType}/ids",
+  "title": "Справочники: Получение идентификаторов сущностей",
+  "write": false,
+  "since": "9.1",
+  "params": [
+   "entityType | Например \"Account\" | Название справочника",
+   "includeDeleted | true, false | Включать ли удаленные элементы справочника. По умолчанию включать.",
+   "revisionFrom | Число, номер ревизии | Номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию (не ревизионны"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/spravochniki"
+ },
+ {
+  "id": "get_replication_statuses",
+  "method": "GET",
+  "path": "/replication/statuses",
+  "title": "Статусы репликации: Версия iiko: 5.0",
+  "write": false,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/statusy-replikatsii"
+ },
+ {
+  "id": "get_replication_byDepartmentId_departmentId_status",
+  "method": "GET",
+  "path": "/replication/byDepartmentId/{departmentId}/status",
+  "title": "Статусы репликации: Версия iiko: 5.0",
+  "write": false,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/statusy-replikatsii"
+ },
+ {
+  "id": "get_replication_serverType",
+  "method": "GET",
+  "path": "/replication/serverType",
+  "title": "Статусы репликации: Версия iiko: 5.0",
+  "write": false,
+  "since": "5.0",
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/statusy-replikatsii"
+ },
+ {
+  "id": "get_v2_assemblyCharts_getAll",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/getAll",
+  "title": "Технологические карты: Получение всех технологических карт (getAll)",
+  "write": false,
+  "since": "6.0",
+  "params": [
+   "dateFrom | yyyy-MM-dd | Учетный день, начиная с которого требуются техкарты. Обязательный параметр.",
+   "dateTo | yyyy-MM-dd | Учетный день, начиная с которого техкарты не требуются. Если не задан, возвращаются все будущие техкарты.",
+   "includeDeletedProducts | Boolean | Включать ли в результат техкарты для удаленных блюд. По умолчанию true.",
+   "includePreparedCharts | Boolean | Включать ли в результат техкарты, разложенные до конечных ингредиентов. По умолчанию false (их может быть много)."
+  ],
+  "query_hint": "dateFrom={dateFrom}&dateTo={dateTo}&includeDeletedProducts=true&includePreparedCharts=false",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_assemblyCharts_getAllUpdate",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/getAllUpdate",
+  "title": "Технологические карты: Получение обновления технологических карт (getAllUpdate)",
+  "write": false,
+  "since": "6.0",
+  "params": [
+   "knownRevision | Integer | Значение поля knownRevision из предыдущего результата вызова getAll или getAllUpdate с теми же параметрами.",
+   "dateFrom | yyyy-MM-dd | Учетный день, начиная с которого требуются техкарты. Обязательный параметр.",
+   "dateTo | yyyy-MM-dd | Учетный день, начиная с которого техкарты не требуются. Если не задан, возвращаются все техкарты, включая будущие.",
+   "includeDeletedProducts | Boolean | Включать ли в результат техкарты для удаленных блюд. По умолчанию true. Получение обновлений не поддерживается для false.",
+   "includePreparedCharts | Boolean | Включать ли в результат техкарты, разложенные до конечных ингредиентов. По умолчанию false (их может быть много)."
+  ],
+  "query_hint": "knownRevision={knownRevision}&dateFrom={dateFrom}&dateTo={dateTo}&includeDeletedProducts=true&includePreparedCharts=false",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_assemblyCharts_getTree",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/getTree",
+  "title": "Технологические карты: Получение дерева актуальных технологических карт для элемента номенклатуры (getTree)",
+  "write": false,
+  "since": "6.0",
+  "params": [
+   "departmentId | UUID | UUID подразделения. Если не указан, возвращается технологическая карта со строками, действующими в любом из подразделений, клиент должен сам анализировать приме",
+   "productId | UUID | UUID элемента номенклатуры (блюда, модификатора, заготовки) (обязательно)",
+   "date | yyyy-MM-dd | Учетный день"
+  ],
+  "query_hint": "date={date}&productId={productId}&departmentId={departmentId}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_assemblyCharts_getAssembled",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/getAssembled",
+  "title": "Технологические карты: Получение исходной технологической карты для элемента номенклатуры (getAssembled)",
+  "write": false,
+  "since": "6.0",
+  "params": [
+   "date | yyyy-MM-dd | Учетный день",
+   "productId | UUID | UUID элемента номенклатуры (блюда, модификатора, заготовки) (обязательно)",
+   "departmentId | UUID | UUID подразделения. Если не указан, возвращается технологическая карта со строками, действующими в любом из подразделений, клиент должен сам анализировать приме"
+  ],
+  "query_hint": "date={date}&productId={productId}&departmentId={departmentId}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_assemblyCharts_getPrepared",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/getPrepared",
+  "title": "Технологические карты: Получение технологической карты элемента номенклатуры, разложенной до конечных ингредиентов (getPrepared)",
+  "write": false,
+  "since": "6.0",
+  "params": [
+   "id | UUID | UUID технологической карты.",
+   "assembledProductId | UUID | UUID приготавливаемого элемента номенклатуры (блюда, модификатора, заготовки) (обязательно).",
+   "dateFrom | yyyy-MM-dd | Учетный день начала действия технологической карты: все списания assembledProductId, начиная с 00:00 этого дня, проводятся по данной техкарте.",
+   "dateTo | yyyy-MM-dd | Учетный день прекращения действия технологической карты: начиная с 00:00 этого дня списания проводятся по СЛЕДУЮЩЕЙ техкарте. Срок действия техкарты не может бы",
+   "effectiveDirectWriteoffStoreSpecification | Структура StoreSpecification | Список UUID подразделений (Department), где элемент номенклатуры списывается целиком. См. AssemblyChartDto.effectiveDirectWriteoffStoreSpecificat",
+   "productSizeAssemblyStrategy | Enum: \"COMMON\", \"SPECIFIC\" | Способ учета размеров списываемых блюд. См. AssemblyChartDto.productSizeAssemblyStrategy.",
+   "items | Массив PreparedChartItemDto | Параметр",
+   "id | UUID | UUID строки",
+   "sortWeight | Double | Порядок отображения строк в интерфейсе iikoOffice. Обычно целое число. Могут встречаться строки с одинаковым номером.",
+   "productId | UUID | UUID списываемого ингредиента (товара, заготовки).",
+   "productSizeSpecification | UUID | UUID размера блюда. Null для строк \"общей\" (COMMON) техкарты. \"Раздельные\" (SPECIFIC) техкарты могут содержать строки для удаленных размеров и размеров из преды",
+   "storeSpecification | Структура StoreSpecification | Список подразделений, в списаниях со складов которых применяется данная строка техкарты. См. AssemblyChartDto.storeSpecification",
+   "amount | BigDecimal | Количество списываемого ингредиента в основных единицах его измерения для нормы закладки = 1. Нижеприведенная формула имеет справочный характер (не учитывает сп"
+  ],
+  "query_hint": "date={date}&productId={productId}&departmentId={departmentId}",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_assemblyCharts_byId",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/byId",
+  "title": "Технологические карты: Получение технологической карты по id (byId)",
+  "write": false,
+  "since": null,
+  "params": [
+   "id | UUID | да"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_assemblyCharts_getHistory",
+  "method": "GET",
+  "path": "/v2/assemblyCharts/getHistory",
+  "title": "Технологические карты: Получение истории техкарт по продукту (getHistory)",
+  "write": false,
+  "since": null,
+  "params": [
+   "productId | UUID | да",
+   "departmentId | UUID | да"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "post_v2_assemblyCharts_save",
+  "method": "POST",
+  "path": "/v2/assemblyCharts/save",
+  "title": "Технологические карты: Создание технологической карты",
+  "write": true,
+  "since": "6.4",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "post_v2_assemblyCharts_delete",
+  "method": "POST",
+  "path": "/v2/assemblyCharts/delete",
+  "title": "Технологические карты: Удаление технологической карты",
+  "write": true,
+  "since": "6.4",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tekhnologicheskie-karty"
+ },
+ {
+  "id": "get_v2_entities_priceCategories",
+  "method": "GET",
+  "path": "/v2/entities/priceCategories",
+  "title": "Ценовые категории: Получение ценовых категорий",
+  "write": false,
+  "since": null,
+  "params": [
+   "includeDeleted | Boolean | Включать ли в ответ удаленные элементы. По умолчанию false.",
+   "id | List<UUID> | Список идентификаторов ценовых категорий, которые требуется получить. Если не задано, то фильтрации по идентификаторам нет.",
+   "revisionFrom | Integer | В ответе будут сущности с ревизией выше данной. По умолчанию '-1'."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tsenovye-kategorii"
+ },
+ {
+  "id": "get_v2_entities_priceCategories_byId",
+  "method": "GET",
+  "path": "/v2/entities/priceCategories/byId",
+  "title": "Ценовые категории: Получение ценовой категории по идентификатору",
+  "write": false,
+  "since": null,
+  "params": [
+   "id | UUID | Идентификатор ценовой категории."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tsenovye-kategorii"
+ },
+ {
+  "id": "get_v2_price",
+  "method": "GET",
+  "path": "/v2/price",
+  "title": "Цены, заданные приказами: Получение цен",
+  "write": false,
+  "since": null,
+  "params": [
+   "dateFrom | String | Начало временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "dateTo | String | Конец временного интервала в формате \"yyyy-MM-dd\". По умолчанию '2500-01-01'.",
+   "departmentId | UUID | Список ресторанов, по которым делается запрос. Если не задан, то для всех.",
+   "includeOutOfSale | Boolean | Включать в ответ записи о снятии с продажи. По умолчанию false.",
+   "type | Enum | Цены какого типа выгружать. Если не задано, то все. Значение",
+   "BASE | Цена, которая действует на всем заданном интервале, т.е. из базового приказа.",
+   "SCHEDULED | Цена, которая действует по расписанию на заданном интервале, т.е. из приказа по времени."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/tseny-zadannye-prikazami"
+ },
+ {
+  "id": "get_v2_documents_internalTransfer",
+  "method": "GET",
+  "path": "/v2/documents/internalTransfer",
+  "title": "Внутренние перемещения: Выгрузка документов",
+  "write": false,
+  "since": null,
+  "params": [
+   "dateFrom | String | Начало временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "dateTo | String | Конец временного интервала в формате \"yyyy-MM-dd\". Обязательный.",
+   "status | Enum | Статус документа. Если не задан, то все.",
+   "revisionFrom | Integer | В ответе будут сущности с ревизией выше данной. По умолчанию '-1'."
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vnutrennie-peremescheniya"
+ },
+ {
+  "id": "post_v2_documents_internalTransfer",
+  "method": "POST",
+  "path": "/v2/documents/internalTransfer",
+  "title": "Внутренние перемещения: Создание/редактирование документа",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vnutrennie-peremescheniya"
+ },
+ {
+  "id": "get_documents_export_incomingInvoice_byNumber",
+  "method": "GET",
+  "path": "/documents/export/incomingInvoice/byNumber",
+  "title": "Выгрузка приходной накладной по номеру",
+  "write": false,
+  "since": "5.4",
+  "params": [
+   "number | String | номер документа",
+   "from | YYYY-MM-DD | начальная дата (входит в интервал)",
+   "to | YYYY-MM-DD | конечная дата (входит в интервал, время не учитывается)",
+   "currentYear | Boolean | только за текущий год"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vygruzka-prikhodnoy-nakladnoy-po-ee-nomeru"
+ },
+ {
+  "id": "get_documents_export_incomingInvoice",
+  "method": "GET",
+  "path": "/documents/export/incomingInvoice",
+  "title": "Выгрузка приходных накладных за период",
+  "write": false,
+  "since": "5.4",
+  "params": [
+   "from | YYYY-MM-DD | начальная дата (входит в интервал)",
+   "to | YYYY-MM-DD | конечная дата (входит в интервал, время не учитывается)",
+   "supplierId | GUID | Id поставщика",
+   "revisionFrom | число, по умолчанию -1 | с версии 6.4 Номер ревизии, начиная с которой необходимо отфильтровать сущности. Не включающий саму ревизию, т.е. ревизия объекта > revisionFrom. По умолчанию ("
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vygruzka-prikhodnykh-nakladnykh"
+ },
+ {
+  "id": "get_documents_export_outgoingInvoice_byNumber",
+  "method": "GET",
+  "path": "/documents/export/outgoingInvoice/byNumber",
+  "title": "Выгрузка расходной накладной по номеру",
+  "write": false,
+  "since": "5.4",
+  "params": [
+   "number | String | номер документа",
+   "from | YYYY-MM-DD | начальная дата (входит в интервал)",
+   "to | YYYY-MM-DD | конечная дата (входит в интервал, время не учитывается)",
+   "currentYear | Boolean | только за текущий год"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vygruzka-raskhodnoy-nakladnoy-po-ee-nomeru"
+ },
+ {
+  "id": "get_documents_export_outgoingInvoice",
+  "method": "GET",
+  "path": "/documents/export/outgoingInvoice",
+  "title": "Выгрузка расходных накладных за период",
+  "write": false,
+  "since": "5.4",
+  "params": [
+   "from | YYYY-MM-DD | начальная дата (входит в интервал)",
+   "to | YYYY-MM-DD | конечная дата (входит в интервал, время не учитывается)",
+   "supplierId | GUID | Id поставщика"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vygruzka-raskhodnykh-nakladnykh"
+ },
+ {
+  "id": "post_documents_import_productionDocument",
+  "method": "POST",
+  "path": "/documents/import/productionDocument",
+  "title": "Загрузка акта приготовления (XML)",
+  "write": true,
+  "since": "3.9",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/zagruzka-akta-prigotovleniya"
+ },
+ {
+  "id": "post_documents_import_salesDocument",
+  "method": "POST",
+  "path": "/documents/import/salesDocument",
+  "title": "Загрузка акта реализации (XML)",
+  "write": true,
+  "since": "3.9",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/zagruzka-akta-realizatsii"
+ },
+ {
+  "id": "post_documents_import_incomingInvoice",
+  "method": "POST",
+  "path": "/documents/import/incomingInvoice",
+  "title": "Загрузка и редактирование приходной накладной: Загрузка/редактирование приходной накладной (XML)",
+  "write": true,
+  "since": "3.9",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/zagruzka-i-redaktirovanie-prikhodnoy-nakladnoy"
+ },
+ {
+  "id": "post_documents_import_outgoingInvoice",
+  "method": "POST",
+  "path": "/documents/import/outgoingInvoice",
+  "title": "Загрузка и редактирование расходной накладной: Загрузка/редактирование расходной накладной (XML)",
+  "write": true,
+  "since": "4.4",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/zagruzka-i-redaktirovanie-raskhodnoy-nakladnoy"
+ },
+ {
+  "id": "post_documents_import_incomingInventory",
+  "method": "POST",
+  "path": "/documents/import/incomingInventory",
+  "title": "Загрузка инвентаризации (XML)",
+  "write": true,
+  "since": "5.1",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/zagruzka-inventarizatsii"
+ },
+ {
+  "id": "post_documents_import_returnedInvoice",
+  "method": "POST",
+  "path": "/documents/import/returnedInvoice",
+  "title": "Загрузка возвратной накладной (XML)",
+  "write": true,
+  "since": "4.4",
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/zagruzka-vozvratnoy-nakladnoy"
+ },
+ {
+  "id": "get_v2_documents_internalTransfer_byId",
+  "method": "GET",
+  "path": "/v2/documents/internalTransfer/byId",
+  "title": "Внутренние перемещения: выгрузка документа по id",
+  "write": false,
+  "since": null,
+  "params": [
+   "id | UUID документа"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vnutrennie-peremescheniya"
+ },
+ {
+  "id": "get_v2_documents_internalTransfer_byNumber",
+  "method": "GET",
+  "path": "/v2/documents/internalTransfer/byNumber",
+  "title": "Внутренние перемещения: выгрузка документов по номеру",
+  "write": false,
+  "since": null,
+  "params": [
+   "documentNumber | номер документа"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/vnutrennie-peremescheniya"
+ },
+ {
+  "id": "get_corporation_stores_search",
+  "method": "GET",
+  "path": "/corporation/stores/search",
+  "title": "Корпорации: поиск склада",
+  "write": false,
+  "since": null,
+  "params": [
+   "code | регулярное выражение кода склада"
+  ],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_v2_corporation_settings",
+  "method": "GET",
+  "path": "/v2/corporation/settings",
+  "title": "Корпорации: настройки (v2)",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/korporatsii"
+ },
+ {
+  "id": "get_licence_info",
+  "method": "GET",
+  "path": "/licence/info",
+  "title": "Информация о лицензиях сервера",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/opisanie-oshibok"
+ },
+ {
+  "id": "get_v2_entities_accounts_list",
+  "method": "GET",
+  "path": "/v2/entities/accounts/list",
+  "title": "Счета: получение списка счетов (v2)",
+  "write": false,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": false,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/scheta"
+ },
+ {
+  "id": "post_v2_entities_quickLabels_delete",
+  "method": "POST",
+  "path": "/v2/entities/quickLabels/delete",
+  "title": "Удаление быстрого меню",
+  "write": true,
+  "since": null,
+  "params": [],
+  "query_hint": "",
+  "body": true,
+  "doc": "https://ru.iiko.help/articles/#!api-documentations/rabota-s-bystrym-menyu"
+ }
+]
