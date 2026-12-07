@@ -437,6 +437,8 @@ async def main() -> None:
     """Только веб-приложение, без Telegram-бота: python -m iikobot.web"""
     from ..config import Settings
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx пишет каждый адрес запроса, а в адресе входа в iiko — хэш пароля и ключ сессии: не в лог
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     s = Settings.from_env()
     svc = Services(s)
     app = WebApp(s, svc)

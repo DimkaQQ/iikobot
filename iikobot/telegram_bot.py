@@ -491,6 +491,8 @@ class IikoBot:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx пишет каждый адрес запроса, а в адресе входа в iiko — хэш пароля и ключ сессии: не в лог
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     s = Settings.from_env()
     if not s.telegram_token:
         raise SystemExit("Не задан TELEGRAM_BOT_TOKEN")
