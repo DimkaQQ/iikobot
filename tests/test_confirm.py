@@ -149,3 +149,24 @@ async def test_clarify_is_logged_with_answer(bot):
     await bot.propose(1, "иванова")
     r = bot.svc.feedback.rows()[-1]
     assert r["kind"] == "clarify" and r["question"] == "как анна" and r["then"] == "иванова"
+
+
+async def test_welcome_buttons_answer_right_away(bot):
+    fake = Fake(comments=["", "", "", "", ""])
+    bot.svc.quick.client = bot.svc.assistant.client = fake
+    kb = bot.help_keyboard()
+    names = [b.callback_data[4:] for row in kb.inline_keyboard for b in row if b.callback_data]
+    assert names == ["revenue", "week", "dishes", "why", "shift"]
+    expect = {"revenue": "💰 Выручка", "week": "📊 Отчёт", "dishes": "🍽 Топ блюд", "why": "Почему",
+              "shift": "На смене"}
+    for name in names:
+        await bot.answer(1, "", preset=name)
+        assert expect[name] in bot.bot.sent[-1].text or any(expect[name] in m.text for m in bot.bot.sent[-3:])
+    assert not any("format" in c.get("output_config", {}) for c in fake.calls)   # без маршрутизатора
+    assert not any(c.get("agent") for c in fake.calls)
+
+
+def test_admin_list(bot, monkeypatch):
+    assert bot.admins() == {1}                          # пусто — все разрешённые
+    monkeypatch.setenv("ADMIN_USERS", "7, 8")
+    assert bot.admins() == {7, 8}

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatAction
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+from aiogram.types import (BotCommand, BotCommandScopeChat, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
 
 from .assistant import Answer, Conversation
@@ -26,23 +26,17 @@ from .speech import SpeechError
 log = logging.getLogger("iikobot")
 
 HELP = (
-    "Я отвечаю только по данным из iiko. Можно писать или говорить голосом. Примеры:\n"
+    "Привет! Я считаю цифры вашего ресторана по данным кассы — ничего не выдумываю.\n"
+    "Пишите или говорите голосом, можно несколько вопросов сразу.\n\n"
+    "Например:\n"
     "• Сколько сделали вчера?\n"
-    "• Отчёт для руководителя за прошлую неделю, и в табличку\n"
-    "• Покажи выручку по дням за месяц\n"
-    "• Топ-10 блюд за месяц и что не продаётся\n"
-    "• Кто из официантов лучше допродаёт десерты и напитки?\n"
-    "• Что упало по сравнению с прошлой неделей?\n"
-    "• Удаления за неделю по официантам\n"
-    "• ABC-анализ меню за месяц в Google Таблицу\n"
-    "• Остатки лосося / отрицательные остатки на складах\n"
-    "• Почему вчера упала выручка?\n"
-    "• Сравни ноябрь с октябрём · Как продаётся рибай? · Как работает Анна?\n\n"
-    "Можно спросить несколько вещей сразу или отправить несколько сообщений подряд — отвечу на всё вместе.\n"
-    "Быстрые отчёты: /day — за вчера, /week — прошлая неделя, /month — этот месяц\n"
-    "/app — открыть приложение с дашбордами и отчётами\n"
-    "/new — новый разговор, /departments — подразделения из iiko"
+    "• Почему упала выручка?\n"
+    "• Как продаётся рибай за неделю?\n"
+    "• Сравни ноябрь с октябрём\n\n"
+    "Сложнее тоже можно: советы, графики, выгрузка в таблицу.\n\n"
+    "/day /week /month — готовые отчёты · /app — дашборды · /new — новый разговор"
 )
+HELP_ADMIN = "\n\nДля администратора: /usage — расходы на ИИ · /misunderstood — что бот понял не так"
 
 QUICK = {
     "day": "Отчёт для руководителя сети за вчера.",
@@ -98,12 +92,25 @@ class IikoBot:
         return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📊 Открыть приложение",
                                                                            web_app=WebAppInfo(url=url))]])
 
+    def admins(self) -> set[int]:
+        """ADMIN_USERS; пусто — все разрешённые пользователи."""
+        ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
+        return ids or set(self.s.telegram_allowed_users)
+
+    def help_keyboard(self) -> InlineKeyboardMarkup:
+        b = [InlineKeyboardButton(text=t, callback_data=f"ask:{k}") for k, t in self.svc.PRESETS.items()]
+        rows = [b[i:i + 2] for i in range(0, len(b), 2)]
+        url = self.web_url()
+        if url.startswith("https://"):
+            rows.append([InlineKeyboardButton(text="📱 Открыть приложение", web_app=WebAppInfo(url=url))])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
     def allowed(self, m: Message) -> bool:
         return bool(m.from_user and m.from_user.id in self.s.telegram_allowed_users)
 
     # ------------------------------------------------------------ ответ
     async def answer(self, chat_id: int, question: str, reply_to: Message | None = None,
-                     report: str | None = None) -> None:
+                     report: str | None = None, preset: str | None = None) -> None:
         """Вопрос → ответ. report=day/week/month — готовый отчёт руководителю без вопроса ИИ."""
         lock = self.svc.lock(chat_id)
         if lock.locked() and reply_to:
@@ -116,7 +123,9 @@ class IikoBot:
 
             t = asyncio.create_task(typing())
             try:
-                if report:
+                if preset:
+                    ans = await self.svc.preset(chat_id, preset)
+                elif report:
                     ans = await self.svc.report(chat_id, report)
                 else:
                     ans = await self.svc.ask(chat_id, question)
@@ -266,7 +275,8 @@ class IikoBot:
                 await m.answer(f"Нет доступа. Ваш Telegram id: {m.from_user.id if m.from_user else '?'} — "
                                "передайте его администратору бота.")
                 return
-            await m.answer(HELP, reply_markup=self.app_button())
+            is_admin = bool(m.from_user and m.from_user.id in self.admins())
+            await m.answer(HELP + (HELP_ADMIN if is_admin else ""), reply_markup=self.help_keyboard())
 
         @dp.message(Command("app"))
         async def on_app(m: Message) -> None:
@@ -299,8 +309,7 @@ class IikoBot:
         async def on_usage(m: Message) -> None:
             if not self.allowed(m):
                 return
-            admins = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
-            if admins and m.from_user and m.from_user.id not in admins:
+            if not m.from_user or m.from_user.id not in self.admins():
                 await m.answer("Расходы видит только администратор (ADMIN_USERS).")
                 return
             await m.answer("💸 Расходы на ИИ\n\n" + self.svc.usage.summary() + "\n\n" + self.svc.history_status())
@@ -309,8 +318,7 @@ class IikoBot:
         async def on_misunderstood(m: Message) -> None:
             if not self.allowed(m):
                 return
-            admins = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
-            if admins and m.from_user and m.from_user.id not in admins:
+            if not m.from_user or m.from_user.id not in self.admins():
                 await m.answer("Журнал видит только администратор (ADMIN_USERS).")
                 return
             for part in split_message(self.svc.feedback.summary()):
@@ -359,6 +367,15 @@ class IikoBot:
                 slot.set_result(f"(голосовое сообщение, расшифровка) {text}" if text else None)
             if text:
                 await m.answer(f"🎤 «{text}»")
+
+        @dp.callback_query(F.data.startswith("ask:"))
+        async def on_ask(c: CallbackQuery) -> None:
+            name = (c.data or "")[4:]
+            if c.from_user.id not in self.s.telegram_allowed_users or not c.message or name not in self.svc.PRESETS:
+                await c.answer("Нет доступа", show_alert=True)
+                return
+            await c.answer()
+            await self.answer(c.message.chat.id, "", preset=name)
 
         @dp.callback_query(F.data.startswith("plan:"))
         async def on_plan(c: CallbackQuery) -> None:
@@ -464,17 +481,25 @@ class IikoBot:
                     text="Приложение", web_app=WebAppInfo(url=self.web_url())))
             except Exception:
                 log.exception("не удалось поставить кнопку меню")
-        await self.bot.set_my_commands([
-            BotCommand(command="app", description="Дашборды и отчёты"),
+        common = [
             BotCommand(command="day", description="Отчёт за вчера"),
             BotCommand(command="week", description="Отчёт за прошлую неделю"),
             BotCommand(command="month", description="Отчёт за текущий месяц"),
+            BotCommand(command="app", description="Дашборды и отчёты"),
             BotCommand(command="new", description="Новый разговор"),
-            BotCommand(command="departments", description="Подразделения в iiko"),
             BotCommand(command="help", description="Что я умею"),
+        ]
+        await self.bot.set_my_commands(common)
+        admin_cmds = common + [
             BotCommand(command="usage", description="Расходы на ИИ"),
             BotCommand(command="misunderstood", description="Что бот понял не так"),
-        ])
+            BotCommand(command="departments", description="Подразделения в кассе"),
+        ]
+        for uid in self.admins():       # команды администратора видны только ему
+            try:
+                await self.bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=uid))
+            except Exception as e:      # ещё не нажал Start у этого бота
+                log.info("команды администратора для %s не поставлены: %s", uid, e)
         self.svc.start_background()
         daily = asyncio.create_task(self.daily_report_loop())
         try:

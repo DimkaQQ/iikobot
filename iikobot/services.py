@@ -276,11 +276,37 @@ class Services:
             d1, d2 = y.replace(day=1), y
         else:
             d1 = d2 = y
-        org = self.s.org
-        deps = list(org.chain_departments) if len(org.chain_departments) > 1 else (
-            [org.restaurant] if org.restaurant else list(org.allowed_departments))
-        return await self._quick_answer(self.conversation(key), Route("report", d1, d2, deps),
+        return await self._quick_answer(self.conversation(key), Route("report", d1, d2, self.default_deps()),
                                         str(user if user is not None else key), f"/{period}")
+
+    def default_deps(self) -> list[str]:
+        """Для готовых отчётов без вопроса: вся сеть, если в ней больше одного ресторана, иначе свой."""
+        org = self.s.org
+        return list(org.chain_departments) if len(org.chain_departments) > 1 else (
+            [org.restaurant] if org.restaurant else list(org.allowed_departments))
+
+    # кнопки под приветствием: готовый отчёт сразу, без маршрутизатора и без «Сделать?»
+    PRESETS = {
+        "revenue": "💰 Выручка вчера",
+        "week": "📊 Отчёт за неделю",
+        "dishes": "🍽 Топ блюд",
+        "why": "📉 Почему упала выручка",
+        "shift": "🧑‍🍳 Кто на смене",
+    }
+
+    async def preset(self, key: Any, name: str, user: Any = None, today: date | None = None) -> Answer:
+        today = today or date.today()
+        y = today - timedelta(days=1)
+        if name == "week":
+            return await self.report(key, "week", user, today)
+        intent, d1, d2 = {
+            "revenue": ("summary", y, y),
+            "dishes": ("dishes", y - timedelta(days=6), y),
+            "why": ("why", y, y),
+            "shift": ("on_shift", today, today),
+        }[name]
+        return await self._quick_answer(self.conversation(key), Route(intent, d1, d2, self.default_deps()),
+                                        str(user if user is not None else key), self.PRESETS[name])
 
     async def execute_action(self, user_id: int, a: PendingAction, confirm: bool, conv: Conversation) -> ActionResult:
         """Выполняет (или отменяет) подготовленное изменение в iiko. Пишет журнал и заметку в разговор."""
