@@ -100,13 +100,11 @@ class Settings:
 
 
 def make_iiko_client(s: Settings):
-    """Клиент настоящего iiko или, при IIKO_DEMO=true, встроенного демо-сервера."""
-    import httpx
-
+    """Клиент iiko. При IIKO_DEMO=true — тот же клиент, но адрес указывает на встроенный демо-сервер,
+    который поднимается на 127.0.0.1 и отвечает по настоящему HTTP, как iiko."""
     from .iiko_client import IikoClient
     if s.demo:
-        from .demo import DEMO_PASSWORD, DemoIiko
+        from .demo import DEMO_LOGIN, DEMO_PASSWORD, demo_server
         deps = s.org.chain_departments or ([s.org.restaurant] if s.org.restaurant else None)
-        return IikoClient("https://demo.iiko.local", "demo", DEMO_PASSWORD,
-                          transport=httpx.MockTransport(DemoIiko(deps).handler))
+        return IikoClient(demo_server(deps).url, DEMO_LOGIN, DEMO_PASSWORD)
     return IikoClient(s.iiko_url, s.iiko_login, s.iiko_password, s.iiko_verify_ssl)

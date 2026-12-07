@@ -595,10 +595,17 @@ async def store_balances(ctx: ToolContext, args: dict) -> dict:
     bal, prods, stores = await ctx.iiko.store_balances(ts), await ctx.iiko.products(), await ctx.iiko.stores()
     pname = {p.get("id"): p.get("name") for p in prods}
     sname = {s.get("id"): s.get("name") for s in stores}
+    # Склады чужих ресторанов не показываем: склад в iiko привязан к подразделению (parentId)
+    allowed_stores: set | None = None
+    if ctx.org.allowed_departments or ctx.org.restaurant or args.get("departments"):
+        dep_ids = {d.get("id") for d in await _allowed_department_records(ctx, args.get("departments"))}
+        allowed_stores = {s.get("id") for s in stores if s.get("parentId") in dep_ids}
     q = (args.get("search") or "").lower()
     st_q = (args.get("store") or "").lower()
     out = []
     for b in bal:
+        if allowed_stores is not None and b.get("store") not in allowed_stores:
+            continue
         prod, store = pname.get(b.get("product"), b.get("product")), sname.get(b.get("store"), b.get("store"))
         if q and q not in str(prod).lower():
             continue
@@ -1012,8 +1019,9 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
     }, list_products),
     ({
         "name": "store_balances",
-        "description": "Остатки товаров на складах на момент времени (количество и сумма). Можно отфильтровать склад, товар, только отрицательные остатки.",
+        "description": "Остатки товаров на складах ресторана на момент времени (количество и сумма). Можно отфильтровать склад, товар, только отрицательные остатки.",
         "input_schema": {"type": "object", "properties": {
+            **_DEPTS,
             "at": {"type": "string", "description": "Момент, ГГГГ-ММ-ДДTЧЧ:ММ:СС. По умолчанию — сейчас"},
             "store": {"type": "string"}, "search": {"type": "string"},
             "only_negative": {"type": "boolean"}, "limit": {"type": "integer"},
