@@ -1,0 +1,11 @@
+.git
+.venv
+.env
+org.toml
+secrets
+data
+logs
+tests
+**/__pycache__
+.pytest_cache
+google-service-account*.json

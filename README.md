@@ -146,6 +146,30 @@ cloudflared tunnel --url http://127.0.0.1:8080     # выдаст https://….tr
 python -m iikobot.demo           # http://127.0.0.1:8090, логин/пароль demo/demo
 ```
 
+## Установка на сервер (Docker + Caddy)
+
+```bash
+cd /opt/docker
+git clone -b claude/great-ride-oqgdn6 https://github.com/DimkaQQ/iikobot.git
+cd iikobot
+cp .env.example .env && cp org.example.toml org.toml
+mkdir -p secrets data logs
+nano .env                       # ключи, IIKO_DEMO, WEB_PUBLIC_URL
+docker compose build
+docker compose run --rm iikobot python -m iikobot.check
+docker compose up -d
+docker compose logs -f          # Ctrl+C — выйти из логов, бот продолжит работать
+```
+Веб-приложение слушает только `127.0.0.1:8095` (другой порт: `IIKOBOT_PORT=… docker compose up -d`). Снаружи его открывает Caddy, файл `/etc/caddy/sites/iikobot`:
+```
+iiko.ваш-домен.ru {
+    reverse_proxy 127.0.0.1:8095
+}
+```
+`sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`. Сертификат Caddy получит сам. В `.env`: `WEB_PUBLIC_URL=https://iiko.ваш-домен.ru`.
+
+Обновление: `git pull && docker compose up -d --build`.
+
 ## Установка
 
 Нужен сервер или компьютер, который работает постоянно и видит сервер iiko. Python 3.11+, ~2 ГБ RAM для локального распознавания речи.

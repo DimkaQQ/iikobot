@@ -6,3 +6,5 @@ org.toml
 .pytest_cache/
 logs/
 google-service-account*.json
+secrets/
+data/

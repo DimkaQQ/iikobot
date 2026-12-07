@@ -1,0 +1,21 @@
+# Запуск:  docker compose up -d --build
+# Проверка: docker compose run --rm iikobot python -m iikobot.check
+services:
+  iikobot:
+    build: .
+    container_name: iikobot
+    restart: unless-stopped
+    environment:
+      WEB_HOST: 0.0.0.0     # перекрывает WEB_HOST из .env: внутри контейнера иначе не достучаться
+      WEB_PORT: 8080
+    ports:
+      - "127.0.0.1:${IIKOBOT_PORT:-8095}:8080"   # снаружи доступно только через Caddy
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./org.toml:/app/org.toml:ro
+      - ./secrets:/app/secrets:ro      # сюда — ключ Google (GOOGLE_SERVICE_ACCOUNT_FILE=secrets/google.json)
+      - ./data:/app/data               # модель распознавания речи (скачивается один раз)
+      - ./logs:/app/logs
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
