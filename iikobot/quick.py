@@ -217,6 +217,10 @@ class QuickAnswers:
         self.comments = os.getenv("QUICK_COMMENTS", "true").lower() not in ("0", "false", "no")
         self._cache: dict[tuple, tuple[float, QuickResult, Any]] = {}
 
+    def _thinking(self) -> dict:
+        """Haiku можно без размышлений (дешевле). Opus 5.5 и Sonnet 5.5 так не умеют — им только низкая глубина."""
+        return {"thinking": {"type": "disabled"}} if self.model.startswith("claude-haiku") else {}
+
     # ---------- понимание вопроса
     async def route(self, question: str, prev: Route | None, today: date) -> tuple[Route | None, float]:
         q = re.sub(r"^\(голосовое сообщение, расшифровка\)\s*", "", question).strip()
@@ -232,7 +236,7 @@ class QuickAnswers:
         resp = await self.client.messages.create(
             model=self.model, max_tokens=300, system=system,
             messages=[{"role": "user", "content": q[:1000]}],
-            thinking={"type": "disabled"},
+            **self._thinking(),
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": ROUTER_SCHEMA}},
         )
         cost = cost_usd(getattr(resp, "model", self.model) or self.model, getattr(resp, "usage", None))
@@ -292,7 +296,7 @@ class QuickAnswers:
             resp = await self.client.messages.create(
                 model=self.model, max_tokens=400, system=COMMENT_SYSTEM,
                 messages=[{"role": "user", "content": f"{title}\n{json.dumps(facts, ensure_ascii=False)}"}],
-                thinking={"type": "disabled"}, output_config={"effort": "low"},
+                **self._thinking(), output_config={"effort": "low"},
             )
         except Exception as e:
             log.warning("комментарий не получен: %s", e)

@@ -141,3 +141,12 @@ def test_compare_ranges():
     assert compare_range(date(2026, 3, 1), date(2026, 3, 31)) == (date(2026, 2, 1), date(2026, 2, 28))
     assert compare_range(date(2026, 12, 1), date(2026, 12, 3)) == (date(2026, 11, 1), date(2026, 11, 3))
     assert Route("summary", date(2026, 1, 1), date(2026, 1, 1), []).intent == "summary"
+
+
+async def test_fast_model_can_be_opus(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[route("summary", y)], comments=[""])
+    svc.quick.client, svc.quick.model = fake, "claude-opus-5-5"
+    ans = await svc.ask(1, "выручка вчера")
+    assert ans.kind == "quick"
+    assert all("thinking" not in c for c in fake.calls)   # Opus 5.5 не принимает thinking: disabled
