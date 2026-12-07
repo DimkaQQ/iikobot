@@ -255,3 +255,29 @@ def test_name_matching():
     assert not name_matches("Олег", "Иванова Анна")
     assert not name_matches("стейк", "Цезарь с курицей")
     assert not name_matches("", "Иванова Анна")
+
+
+# ---------------------------------------------------------------- справочник для маршрутизатора
+def test_router_guide_covers_every_report_and_examples_are_valid(svc):
+    from iikobot.quick import EXAMPLES, EXAMPLES_TODAY, GUIDE, INTENTS, ROUTER_GUIDE, QuickAnswers
+    assert EXAMPLES_TODAY.weekday() == 2                       # в подсказке написано «среда»
+    for intent in GUIDE:
+        assert f"- {intent}:" in ROUTER_GUIDE
+        assert hasattr(QuickAnswers, f"_{intent}"), f"для {intent} нет отчёта в коде"
+    assert set(INTENTS) == set(GUIDE) | {"other"}
+    for q, reqs in EXAMPLES:
+        for r in reqs:
+            full = json.loads(__import__("iikobot.quick", fromlist=["_example_json"])._example_json([r]))["requests"][0]
+            route = svc.quick._one(full, EXAMPLES_TODAY)
+            assert (route is None) == (r["intent"] == "other"), f"пример «{q}» не разбирается: {r}"
+
+
+async def test_router_guide_is_cached_and_date_goes_after_it(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[route("summary", y)], comments=[""])
+    svc.quick.client = fake
+    await svc.ask(1, "выручка вчера")
+    system = fake.calls[0]["system"]
+    assert system[0]["cache_control"] == {"type": "ephemeral"} and "СПРАВОЧНИК ОТЧЁТОВ" in system[0]["text"]
+    assert date.today().isoformat() not in system[0]["text"]     # иначе кэш сбрасывался бы каждый день
+    assert date.today().isoformat() in system[1]["text"]
