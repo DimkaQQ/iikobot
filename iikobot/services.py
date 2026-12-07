@@ -6,7 +6,9 @@ import asyncio
 import io
 import logging
 import os
-from dataclasses import dataclass
+import secrets
+import time
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -19,6 +21,25 @@ from .speech import Transcriber
 from .usage import UsageLog
 
 log = logging.getLogger("iikobot")
+
+LIMIT_TEXT = ("На сегодня лимит сложных вопросов исчерпан. Готовые отчёты работают без ограничений: "
+              "выручка, блюда, официанты, оплаты, скидки, касса, склад, удаления, «почему упала выручка» — "
+              "спросите, например, «выручка за вчера» или «кто на смене».")
+
+
+@dataclass
+class Plan:
+    """Как бот понял вопрос — показывается пользователю до выполнения («Сделать?» Да / Добавить / Отмена)."""
+    id: str
+    key: Any
+    user: str
+    question: str
+    routes: list[Route] = field(default_factory=list)   # готовые отчёты (дёшево)
+    smart_q: str = ""                                     # что уйдёт полному ИИ-ассистенту (дороже)
+    cost: float = 0.0                                     # уже потрачено на понимание вопроса
+    notice: str = ""                                      # вместо выполнения — сообщение (например, лимит)
+    created: float = field(default_factory=time.monotonic)
+    message_id: int | None = None                         # сообщение с кнопками (Telegram)
 
 
 @dataclass
@@ -42,6 +63,7 @@ class Services:
         self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
         self.history, self.history_sync = self._history()
         self._tasks: list[asyncio.Task] = []
+        self.plans: dict[str, Plan] = {}
         self.conversations: dict[Any, Conversation] = {}
         self.locks: dict[Any, asyncio.Lock] = {}
 
@@ -84,38 +106,107 @@ class Services:
     def lock(self, key: Any) -> asyncio.Lock:
         return self.locks.setdefault(key, asyncio.Lock())
 
-    async def ask(self, key: Any, question: str, user: Any = None) -> Answer:
-        """Вопрос пользователя. Сначала — готовый отчёт (дёшево), если вопрос под него подходит;
-        иначе — полный ИИ-ассистент (дороже, с дневным лимитом AI_DAILY_LIMIT)."""
-        conv = self.conversation(key)
+    @staticmethod
+    def _user(key: Any, user: Any) -> str:
         if user is None:   # web:<id>[:thread] → <id>; в Telegram ключ = id чата
             user = str(key).split(":")[1] if str(key).startswith("web:") else key
-        user = str(user)
-        route_cost = 0.0
-        if self.quick.enabled:
-            try:
-                route, route_cost = await self.quick.route(question, conv.last_route, date.today())
-            except Exception as e:
-                log.warning("маршрутизатор не ответил, вопрос уйдёт ассистенту: %s", e)
-                route = None
-            if route is not None:
-                return await self._quick_answer(conv, route, user, question, route_cost)
-        left = self.usage.smart_left(user)
-        if left == 0:
-            self.usage.record(user, "quick", route_cost, self.quick.model, question)
-            return Answer("На сегодня лимит сложных вопросов исчерпан. Готовые отчёты работают без ограничений: "
-                          "выручка, блюда, официанты, оплаты, скидки, касса, склад, удаления, «почему упала выручка» — "
-                          "спросите, например, «выручка за вчера» или «кто на смене».", [], kind="quick", cost=route_cost)
+        return str(user)
+
+    async def _route(self, question: str, prev: Any) -> tuple[list[Route] | None, float]:
+        if not self.quick.enabled:
+            return None, 0.0
         try:
-            ans = await self.assistant.ask(conv, question)
+            return await self.quick.route(question, prev, date.today())
         except Exception as e:
-            log.exception("ошибка при ответе")
-            conv.reset()
-            ans = Answer(f"Не получилось ответить: {type(e).__name__}: {e}", [])
-        conv.last_route = None
-        ans.cost += route_cost
-        self.usage.record(user, "smart", ans.cost, self.assistant.model, question)
-        return ans
+            log.warning("маршрутизатор не ответил, вопрос уйдёт ассистенту: %s", e)
+            return None, 0.0
+
+    async def prepare(self, key: Any, question: str, user: Any = None) -> Plan:
+        """Понять вопрос (дёшево), но ещё ничего не считать: готовые отчёты или вопрос ИИ-ассистенту."""
+        conv = self.conversation(key)
+        routes, cost = await self._route(question, conv.last_route)
+        plan = Plan(secrets.token_hex(5), key, self._user(key, user), question, routes or [],
+                    "" if routes else question, cost)
+        self._check_limit(plan)
+        self._keep(plan)
+        return plan
+
+    async def extend(self, plan: Plan, question: str) -> Plan:
+        """«➕ Добавить»: дописать к плану ещё вопрос. Готовые отчёты складываются, остальное — ассистенту."""
+        routes, cost = (None, 0.0) if plan.smart_q else await self._route(question, plan.routes or None)
+        new = Plan(secrets.token_hex(5), plan.key, plan.user, f"{plan.question}\n{question}",
+                   list(plan.routes), plan.smart_q, plan.cost + cost)
+        if routes:
+            keys = {r.key() for r in new.routes}
+            new.routes += [r for r in routes if r.key() not in keys][:max(0, 6 - len(new.routes))]
+        else:
+            new.smart_q = f"{plan.smart_q}\nЕщё: {question}" if plan.smart_q else question
+        self._check_limit(new)
+        self.plans.pop(plan.id, None)
+        self._keep(new)
+        return new
+
+    def _check_limit(self, plan: Plan) -> None:
+        if plan.smart_q and self.usage.smart_left(plan.user) == 0:
+            plan.smart_q = ""             # готовые отчёты сделаем, а сложную часть — нет
+            plan.notice = LIMIT_TEXT
+
+    def _keep(self, plan: Plan) -> None:
+        now = time.monotonic()
+        self.plans = {k: v for k, v in self.plans.items() if now - v.created < 3600}
+        self.plans[plan.id] = plan
+
+    def describe(self, plan: Plan) -> str:
+        """Текст «как я понял» для подтверждения."""
+        lines = [self.quick.describe(r, date.today()) for r in plan.routes]
+        if plan.smart_q:
+            q = plan.smart_q if len(plan.smart_q) <= 300 else plan.smart_q[:300] + "…"
+            lines.append(f"🤖 Вопрос ИИ-ассистенту: «{q}» — сложный вопрос, ответ до минуты")
+        text = "Понял так:\n" + "\n".join(f"• {x}" for x in lines)
+        if plan.notice and plan.routes:
+            text += "\n\n⚠️ Сложную часть сделать не получится: лимит сложных вопросов на сегодня исчерпан."
+        return text + "\n\nСделать?"
+
+    def cancel(self, plan: Plan) -> None:
+        self.plans.pop(plan.id, None)
+        self.usage.record(plan.user, "quick", plan.cost, self.quick.model, "(отменено) " + plan.question)
+
+    async def execute(self, plan: Plan) -> list[Answer]:
+        """Выполнить план: сначала готовые отчёты, потом (если есть) вопрос ассистенту."""
+        self.plans.pop(plan.id, None)
+        conv, out, extra = self.conversation(plan.key), [], plan.cost
+        if plan.routes:
+            out.append(await self._quick_answer(conv, plan.routes, plan.user, plan.question, extra))
+            extra = 0.0
+        if plan.smart_q:
+            try:
+                ans = await self.assistant.ask(conv, plan.smart_q)
+            except Exception as e:
+                log.exception("ошибка при ответе")
+                conv.reset()
+                ans = Answer(f"Не получилось ответить: {type(e).__name__}: {e}", [])
+            conv.last_route = None
+            ans.cost += extra
+            self.usage.record(plan.user, "smart", ans.cost, self.assistant.model, plan.smart_q)
+            out.append(ans)
+        elif not plan.routes:
+            self.usage.record(plan.user, "quick", extra, self.quick.model, plan.question)
+            out.append(Answer(plan.notice or LIMIT_TEXT, [], kind="quick", cost=extra))
+        return out
+
+    async def ask(self, key: Any, question: str, user: Any = None) -> Answer:
+        """Вопрос без подтверждения (веб-чат, утренний отчёт). Сначала — готовый отчёт (дёшево), если вопрос
+        под него подходит; иначе — полный ИИ-ассистент (дороже, с дневным лимитом AI_DAILY_LIMIT)."""
+        answers = await self.execute(await self.prepare(key, question, user))
+        if len(answers) == 1:
+            return answers[0]
+        a = answers[0]
+        for b in answers[1:]:
+            a.text += "\n\n— — —\n\n" + b.text
+            a.runs += b.runs
+            a.attachments += b.attachments
+            a.cost += b.cost
+        return a
 
     async def _quick_answer(self, conv: Conversation, route: Route | list[Route], user: str, question: str,
                             extra_cost: float = 0.0) -> Answer:

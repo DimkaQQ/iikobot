@@ -8,6 +8,7 @@ import os
 import secrets
 from collections import OrderedDict
 from datetime import datetime, timedelta  # noqa: F401
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
@@ -80,7 +81,11 @@ class IikoBot:
         # «Откуда данные» по каждому ответу: id кнопки → текст справки (последние 2000 ответов)
         self._sources: OrderedDict[str, str] = OrderedDict()
         # сообщения и голосовые подряд склеиваются в один вопрос; пришедшие во время ответа — ждут очереди
-        self.inbox = Inbox(lambda chat, text: self.answer(chat, text))
+        self.inbox = Inbox(lambda chat, text: self.propose(chat, text))
+        # перед выполнением бот показывает, как понял вопрос, и ждёт «✅ Да» (CONFIRM_REQUESTS=false — сразу)
+        self.confirm = os.getenv("CONFIRM_REQUESTS", "true").lower() not in ("0", "false", "no")
+        self._pending: dict[int, str] = {}   # чат → план, который ждёт кнопку
+        self._adding: dict[int, str] = {}    # чат → план, к которому дописывают («➕ Добавить»)
         self._register()
 
     def web_url(self) -> str:
@@ -118,6 +123,92 @@ class IikoBot:
             finally:
                 t.cancel()
             await self.send(chat_id, ans)
+
+    # ------------------------------------------------------------ подтверждение «Сделать?»
+    @staticmethod
+    def plan_buttons(plan_id: str) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Да", callback_data=f"plan:{plan_id}:yes"),
+             InlineKeyboardButton(text="➕ Добавить", callback_data=f"plan:{plan_id}:add")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"plan:{plan_id}:no")]])
+
+    async def _close_buttons(self, chat_id: int, plan_id: Any, note: str = "") -> None:
+        """Убрать кнопки у старого «Сделать?» (и дописать, чем кончилось). plan_id — id или сам план."""
+        plan = plan_id if hasattr(plan_id, "message_id") else self.svc.plans.get(plan_id or "")
+        if plan is None or plan.message_id is None:
+            return
+        try:
+            if note:
+                await self.bot.edit_message_text(self.svc.describe(plan).removesuffix("Сделать?").rstrip() + "\n\n" + note,
+                                                 chat_id=chat_id, message_id=plan.message_id)
+            else:
+                await self.bot.edit_message_reply_markup(chat_id=chat_id, message_id=plan.message_id, reply_markup=None)
+        except Exception as e:
+            log.info("кнопки не убраны: %s", e)
+
+    async def propose(self, chat_id: int, question: str) -> None:
+        """Вопрос → «Понял так: … Сделать?» с кнопками. Если подтверждение выключено — сразу ответ."""
+        await self.bot.send_chat_action(chat_id, ChatAction.TYPING)
+        adding = self.svc.plans.get(self._adding.pop(chat_id, ""))
+        if adding is not None:
+            await self._close_buttons(chat_id, adding)
+            plan = await self.svc.extend(adding, question)
+        else:
+            old = self._pending.pop(chat_id, None)
+            if old:                                      # новый вопрос вместо неподтверждённого
+                await self._close_buttons(chat_id, old, "↪️ Заменено новым вопросом")
+                self.svc.plans.pop(old, None)
+            plan = await self.svc.prepare(chat_id, question)
+        if not self.confirm:
+            await self.run_plan(chat_id, plan)
+            return
+        if not plan.routes and not plan.smart_q:         # делать нечего (например, лимит исчерпан)
+            await self.run_plan(chat_id, plan)
+            return
+        msg = await self.bot.send_message(chat_id, self.svc.describe(plan), reply_markup=self.plan_buttons(plan.id))
+        plan.message_id = msg.message_id
+        self._pending[chat_id] = plan.id
+
+    def plan_alert(self, chat: int, plan_id: str) -> str:
+        plan = self.svc.plans.get(plan_id)
+        if plan is None or plan.key != chat:
+            return "Этот вопрос уже выполнен, отменён или устарел. Спросите ещё раз."
+        return ""
+
+    async def plan_choice(self, chat: int, plan_id: str, choice: str) -> None:
+        """Кнопка под «Сделать?»: yes — выполнить, add — дописать вопрос, no — отменить."""
+        plan = self.svc.plans.get(plan_id)
+        if plan is None or plan.key != chat:
+            return
+        if choice == "add":
+            self._adding[chat] = plan_id
+            await self.bot.send_message(chat, "Что добавить? Напишите или скажите голосом — я соберу всё в один ответ.")
+            return
+        self.svc.plans.pop(plan_id, None)        # сразу — чтобы двойное нажатие не выполнило дважды
+        self._pending.pop(chat, None)
+        if self._adding.get(chat) == plan_id:
+            self._adding.pop(chat, None)
+        if choice == "no":
+            self.svc.cancel(plan)
+            await self._close_buttons(chat, plan, "❌ Отменено")
+            return
+        await self._close_buttons(chat, plan, "✅ Делаю…")
+        await self.run_plan(chat, plan)
+
+    async def run_plan(self, chat_id: int, plan: Any) -> None:
+        async with self.svc.lock(chat_id):
+            async def typing() -> None:
+                while True:
+                    await self.bot.send_chat_action(chat_id, ChatAction.TYPING)
+                    await asyncio.sleep(4)
+
+            t = asyncio.create_task(typing())
+            try:
+                answers = await self.svc.execute(plan)
+            finally:
+                t.cancel()
+            for ans in answers:
+                await self.send(chat_id, ans)
 
     async def send(self, chat_id: int, ans: Answer) -> None:
         for a in ans.attachments:
@@ -251,6 +342,22 @@ class IikoBot:
                 slot.set_result(f"(голосовое сообщение, расшифровка) {text}" if text else None)
             if text:
                 await m.answer(f"🎤 «{text}»")
+
+        @dp.callback_query(F.data.startswith("plan:"))
+        async def on_plan(c: CallbackQuery) -> None:
+            if c.from_user.id not in self.s.telegram_allowed_users or not c.message:
+                await c.answer("Нет доступа", show_alert=True)
+                return
+            _, plan_id, choice = (c.data or "").split(":", 2)
+            alert = self.plan_alert(c.message.chat.id, plan_id)
+            await c.answer(alert or None, show_alert=bool(alert))
+            if alert:
+                try:
+                    await c.message.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                return
+            await self.plan_choice(c.message.chat.id, plan_id, choice)
 
         @dp.callback_query(F.data.startswith("src:"))
         async def on_sources(c: CallbackQuery) -> None:

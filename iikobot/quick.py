@@ -342,6 +342,26 @@ class QuickAnswers:
             return None       # нет доступа к названному ресторану — пусть ответит ассистент
         return Route(intent, d1, d2, deps, cmp, item)
 
+    # ---------- как понял (для подтверждения)
+    TITLES = {
+        "report": "📊 Отчёт для руководителя", "summary": "💰 Выручка, чеки, средний чек", "dishes": "🍽 Топ блюд",
+        "groups": "📂 Продажи по группам блюд", "waiters": "👤 Официанты", "hours": "🕐 Выручка по часам",
+        "cash": "💵 Кассовые смены", "stock": "📦 Минусовые остатки на складе", "deleted": "🗑 Удаления блюд",
+        "on_shift": "🧑‍🍳 Кто сейчас на смене", "paytypes": "💳 Оплаты по типам", "weekdays": "📅 Выручка по дням недели",
+        "discounts": "🏷 Скидки", "abc": "🔤 ABC-анализ меню", "dish": "🍽 Блюдо", "waiter": "👤 Сотрудник",
+        "why": "📉 Почему изменилась выручка",
+    }
+
+    def describe(self, r: Route, today: date) -> str:
+        """«📊 Отчёт для руководителя · Ресторан А · вчера, вс, 6 декабря (сравнение с вс, 29 ноября)»."""
+        title = self.TITLES.get(r.intent, r.intent) + (f" «{r.item}»" if r.item else "")
+        when = "сейчас" if r.intent in ("stock", "on_shift") else period_name(r.d1, r.d2, today)
+        text = f"{title} · {self._scope(r.deps)} · {when}"
+        if r.intent in ("report", "summary", "why", "dish", "waiter") and (r.cmp or not r.d1 == r.d2 == today):
+            c1, c2 = self._cmp(r)
+            text += f" (сравнение с {period_name(c1, c2, today)})"
+        return text
+
     # ---------- готовый ответ
     async def answer(self, routes: Route | list[Route], today: date | None = None, comment: bool = True) -> QuickResult:
         routes = [routes] if isinstance(routes, Route) else list(routes)
