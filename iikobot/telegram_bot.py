@@ -15,7 +15,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineK
                            InlineKeyboardMarkup, Message)
 
 from .assistant import Answer, Assistant, Conversation
-from .config import Settings
+from .config import Settings, make_iiko_client
 from .iiko_api import WriteGuard, audit
 from .iiko_client import IikoClient
 from .outputs import SheetsExporter
@@ -64,7 +64,7 @@ def split_message(text: str, limit: int = 4000) -> list[str]:
 class IikoBot:
     def __init__(self, s: Settings):
         self.s = s
-        self.iiko = IikoClient(s.iiko_url, s.iiko_login, s.iiko_password, s.iiko_verify_ssl)
+        self.iiko = make_iiko_client(s)
         self.sheets = SheetsExporter()
         self.writes = WriteGuard()
         self.assistant = Assistant(self.iiko, s.org, model=s.claude_model, sheets=self.sheets,
@@ -108,6 +108,8 @@ class IikoBot:
         for a in ans.attachments:
             await self.bot.send_photo(chat_id, BufferedInputFile(a.data, "chart.png"), caption=a.caption or None)
         footer = ans.sources_footer()
+        if self.s.demo:
+            footer = "🧪 ДЕМО-ДАННЫЕ — не из вашего iiko\n" + footer
         text = ans.text + ("\n\n" + footer if footer else "")
         for part in split_message(text):
             await self.bot.send_message(chat_id, part, disable_web_page_preview=True)
@@ -275,6 +277,8 @@ async def main() -> None:
     s = Settings.from_env()
     if not s.telegram_token:
         raise SystemExit("Не задан TELEGRAM_BOT_TOKEN")
+    if s.demo:
+        log.warning("ДЕМО-РЕЖИМ: бот работает на выдуманных данных, не на вашем iiko")
     if not s.telegram_allowed_users:
         log.warning("TELEGRAM_ALLOWED_USERS пуст — бот никому не будет отвечать")
     await IikoBot(s).run()

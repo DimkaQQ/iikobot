@@ -78,10 +78,11 @@ class Settings:
     telegram_token: str
     telegram_allowed_users: set[int]
     org: OrgConfig
+    demo: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
-        load_dotenv()
+        load_dotenv(os.getenv("ENV_FILE", Path.cwd() / ".env"))
         allowed = {
             int(x) for x in os.getenv("TELEGRAM_ALLOWED_USERS", "").replace(" ", "").split(",") if x
         }
@@ -94,4 +95,18 @@ class Settings:
             telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             telegram_allowed_users=allowed,
             org=OrgConfig.load(os.getenv("ORG_CONFIG", "org.toml")),
+            demo=os.getenv("IIKO_DEMO", "false").lower() in ("1", "true", "yes"),
         )
+
+
+def make_iiko_client(s: Settings):
+    """Клиент настоящего iiko или, при IIKO_DEMO=true, встроенного демо-сервера."""
+    import httpx
+
+    from .iiko_client import IikoClient
+    if s.demo:
+        from .demo import DEMO_PASSWORD, DemoIiko
+        deps = s.org.chain_departments or ([s.org.restaurant] if s.org.restaurant else None)
+        return IikoClient("https://demo.iiko.local", "demo", DEMO_PASSWORD,
+                          transport=httpx.MockTransport(DemoIiko(deps).handler))
+    return IikoClient(s.iiko_url, s.iiko_login, s.iiko_password, s.iiko_verify_ssl)

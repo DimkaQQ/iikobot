@@ -6,16 +6,18 @@ import logging
 import sys
 
 from .assistant import Assistant, Conversation
-from .config import Settings
+from .config import Settings, make_iiko_client
 from .iiko_client import IikoClient
 
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO if "-v" in sys.argv else logging.WARNING)
     s = Settings.from_env()
-    iiko = IikoClient(s.iiko_url, s.iiko_login, s.iiko_password, s.iiko_verify_ssl)
+    iiko = make_iiko_client(s)
     assistant = Assistant(iiko, s.org, model=s.claude_model)
     conv = Conversation()
+    if s.demo:
+        print("🧪 ДЕМО-РЕЖИМ: данные выдуманные, не из вашего iiko")
     print("Вопрос по данным iiko (пустая строка — выход, /new — новый разговор)")
     try:
         while True:
