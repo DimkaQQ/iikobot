@@ -76,10 +76,13 @@ async def check_claude(s: Settings) -> None:
         return
     try:
         client = anthropic.AsyncAnthropic()
-        r = await client.messages.create(model=s.claude_model, max_tokens=64,
+        # модель сначала думает: даём запас токенов и минимальную глубину, чтобы остался текст ответа
+        r = await client.messages.create(model=s.claude_model, max_tokens=2048,
+                                         output_config={"effort": "low"},
                                          messages=[{"role": "user", "content": "Ответь одним словом: работает?"}])
         text = "".join(b.text for b in r.content if b.type == "text").strip()
-        report(OK, f"Claude ({s.claude_model}): отвечает — «{text[:40]}»")
+        report(OK, f"Claude ({s.claude_model}): отвечает — «{text[:40]}»" if text
+               else f"Claude ({s.claude_model}): ключ и модель работают")
     except anthropic.AuthenticationError:
         report(BAD, "Claude: неверный ключ ANTHROPIC_API_KEY", "Создайте ключ на console.anthropic.com → API Keys")
     except anthropic.PermissionDeniedError as e:
