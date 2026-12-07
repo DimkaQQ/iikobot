@@ -5,7 +5,11 @@
 2. Код запрашивает iiko теми же функциями, что и полный ассистент, и подставляет цифры в готовый шаблон.
 3. Дешёвая модель пишет 1–3 предложения комментария. Числа в комментарии сверяются с данными:
    если модель написала число, которого нет в отчёте, комментарий выбрасывается.
-4. Если вопрос не подходит ни под один отчёт («почему…», советы, графики, выгрузки), он уходит
+4. В одном сообщении можно спросить несколько вещей («выручка и топ блюд за вчера, и кто на смене») —
+   каждая часть собирается своим отчётом, ответ один.
+5. «Почему упала выручка?» тоже считает код: чеки или средний чек, какие группы, официанты, часы и блюда
+   дали изменение. Дешёвая модель только формулирует вывод — и её числа тоже сверяются.
+6. Если вопрос не подходит ни под один отчёт (советы, графики, выгрузки, изменения в iiko), он уходит
    полному ассистенту — дороже, но умнее.
 
 Одинаковые отчёты за одинаковый период кэшируются: 1 минуту, если в периоде есть сегодня
@@ -45,6 +49,13 @@ INTENTS = {
     "stock": "остатки на складах, что заканчивается, минусовые остатки",
     "deleted": "удаления и отказы блюд из заказов",
     "on_shift": "кто сейчас на смене / кто вышел на работу",
+    "paytypes": "оплаты по типам: наличные, карты, другие способы оплаты",
+    "weekdays": "выручка по дням недели, какой день самый сильный/слабый (если период не назван — 28 дней по вчера)",
+    "discounts": "скидки: сколько и какие скидки дали",
+    "abc": "ABC-анализ меню, что убрать из меню, какие блюда тянут выручку (если период не назван — 30 дней по вчера)",
+    "dish": "одно конкретное блюдо: сколько продали, выручка, кто продаёт (название — в item)",
+    "waiter": "один конкретный официант/сотрудник: его продажи, средний чек, что продаёт (имя — в item)",
+    "why": "почему выросла или упала выручка / чеки / средний чек за период — причины изменения",
     "other": "всё остальное",
 }
 
@@ -53,15 +64,18 @@ ROUTER_SYSTEM = """Ты — маршрутизатор вопросов упра
 Отчёты (intent):
 {intents}
 
-Выбирай other, если вопрос: «почему», «что делать», советы; сравнение двух произвольных периодов или ресторанов между собой; про конкретное блюдо, сотрудника или товар; просьба о графике, таблице, выгрузке; изменение чего-то в iiko; не про данные ресторана; уточнение к прошлому ответу, которое не сводится к одному отчёту. Если сомневаешься — other.
+Сообщение может содержать несколько вопросов (в том числе несколько сообщений подряд или расшифровку голосового) — тогда в requests несколько элементов, по одному на каждый отчёт, максимум 4. Одинаковые отчёты не повторяй.
+Если хотя бы одна часть не подходит ни под один отчёт — верни ровно один элемент с intent other. Other: «что делать», советы, прогнозы; «почему» не про выручку/чеки/средний чек; про товар на складе или конкретного гостя; просьба о графике, таблице, выгрузке; изменение чего-то в iiko; не про данные ресторана. Если сомневаешься — other.
 
 Период — date_from и date_to, ГГГГ-ММ-ДД, обе даты включительно, не позже сегодняшней. Сегодня {today}, {weekday}.
-«сегодня», «вчера»; «за неделю» без уточнения — 7 дней по вчера; «эта неделя» — с понедельника по сегодня; «прошлая неделя» — понедельник–воскресенье прошлой недели; «этот месяц» — с 1-го по сегодня; «прошлый месяц» — весь прошлый месяц. Если период не назван — сегодня.
+«сегодня», «вчера»; «за неделю» без уточнения — 7 дней по вчера; «эта неделя» — с понедельника по сегодня; «прошлая неделя» — понедельник–воскресенье прошлой недели; «этот месяц» — с 1-го по сегодня; «прошлый месяц» — весь прошлый месяц. Если период не назван — сегодня (кроме отчётов, где сказано иначе), а в уточнении («а за неделю?», «а по сети?») — бери недостающее из прошлого отчёта.
+Сравнение: если пользователь сам назвал, с чем сравнить («сравни ноябрь с октябрём», «вчера против прошлой пятницы»), — основной период в date_from/date_to, второй — в compare_from/compare_to (intent summary, why, dish или waiter). Иначе compare_from и compare_to — пустые строки.
+item — название блюда или имя сотрудника, как в вопросе (для dish и waiter), иначе пустая строка.
 
-Рестораны — scope: my (мой ресторан: {restaurant}), chain (вся сеть: {chain}), list (перечисли названия в restaurants, только из: {deps}). Если не названо — my. Для my и chain restaurants — пустой список.
+Рестораны — scope: my (мой ресторан: {restaurant}), chain (вся сеть: {chain}), list (перечисли названия в restaurants, только из: {deps}). Если не названо — my. Для my и chain restaurants — пустой список. «Сравни рестораны» — summary со scope chain.
 {prev}"""
 
-ROUTER_SCHEMA = {
+_REQUEST = {
     "type": "object",
     "properties": {
         "intent": {"type": "string", "enum": list(INTENTS)},
@@ -69,13 +83,24 @@ ROUTER_SCHEMA = {
         "date_to": {"type": "string"},
         "scope": {"type": "string", "enum": ["my", "chain", "list"]},
         "restaurants": {"type": "array", "items": {"type": "string"}},
+        "compare_from": {"type": "string"},
+        "compare_to": {"type": "string"},
+        "item": {"type": "string"},
     },
-    "required": ["intent", "date_from", "date_to", "scope", "restaurants"],
+    "required": ["intent", "date_from", "date_to", "scope", "restaurants", "compare_from", "compare_to", "item"],
     "additionalProperties": False,
 }
+ROUTER_SCHEMA = {
+    "type": "object",
+    "properties": {"requests": {"type": "array", "items": _REQUEST}},
+    "required": ["requests"],
+    "additionalProperties": False,
+}
+MAX_PARTS = 4
 
 COMMENT_SYSTEM = """Ты — аналитик ресторана. Тебе дают цифры отчёта из iiko. Напиши 1–3 коротких предложения для управляющего: главное в этих цифрах и что стоит проверить.
-Правила: опирайся только на данные ниже, ничего не придумывай; не пересказывай все цифры — максимум 2 числа и только те, что есть в данных; без приветствий, заголовков и markdown; по-русски."""
+Правила: опирайся только на данные ниже, ничего не придумывай; не пересказывай все цифры — максимум 2 числа и только те, что есть в данных; без приветствий, заголовков и markdown; по-русски.
+Если в данных раздел «почему»: назови главную причину изменения (чеки или средний чек, и какая группа/официант/часы дали больше всего), опираясь только на посчитанные цифры."""
 
 
 @dataclass
@@ -84,6 +109,17 @@ class Route:
     d1: date
     d2: date
     deps: list[str]
+    cmp: tuple[date, date] | None = None     # с чем сравнивать, если пользователь назвал сам
+    item: str = ""                           # блюдо или сотрудник
+
+    def key(self) -> tuple:
+        return (self.intent, self.d1, self.d2, tuple(self.deps), self.cmp, self.item.casefold())
+
+    def describe(self) -> str:
+        s = f"{self.intent} за {self.d1}—{self.d2}, рестораны: {', '.join(self.deps) or 'все'}"
+        if self.cmp:
+            s += f", сравнение с {self.cmp[0]}—{self.cmp[1]}"
+        return s + (f", «{self.item}»" if self.item else "")
 
 
 @dataclass
@@ -92,7 +128,7 @@ class QuickResult:
     runs: list[ToolRun]
     attachments: list[Attachment] = field(default_factory=list)
     cost: float = 0.0
-    route: Route | None = None
+    routes: list[Route] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ форматирование
@@ -164,6 +200,25 @@ def compare_range(d1: date, d2: date) -> tuple[date, date]:
     return d1 - timedelta(days=length), d1 - timedelta(days=1)
 
 
+def _norm(t: str) -> str:
+    return re.sub(r"[^\w ]+", " ", str(t).casefold().replace("ё", "е")).strip()
+
+
+def name_matches(query: str, name: str) -> bool:
+    """«Анну», «анна иванова», «рибай» — совпадение по началам слов (падежи русского языка)."""
+    words = _norm(name).split()
+    toks = [t for t in _norm(query).split() if len(t) >= 2]
+    if not toks:
+        return False
+    stem = lambda x: x if len(x) <= 3 else x[:max(3, len(x) - 2)]   # «Анну» → «анн», «Иванову» → «иванов»
+    return all(any(w.startswith(stem(t)) or (len(w) >= 3 and t.startswith(stem(w))) for w in words) for t in toks)
+
+
+def find_rows(rows: list[dict], key: str, query: str) -> list[dict]:
+    exact = [r for r in rows if _norm(r.get(key, "")) == _norm(query)]
+    return exact or [r for r in rows if name_matches(query, r.get(key, ""))]
+
+
 def _numbers_in(text: str) -> list[float]:
     out = []
     for m in re.finditer(r"\d[\d\s  ]*(?:[.,]\d+)?", text):
@@ -222,69 +277,98 @@ class QuickAnswers:
         return {"thinking": {"type": "disabled"}} if self.model.startswith("claude-haiku") else {}
 
     # ---------- понимание вопроса
-    async def route(self, question: str, prev: Route | None, today: date) -> tuple[Route | None, float]:
-        q = re.sub(r"^\(голосовое сообщение, расшифровка\)\s*", "", question).strip()
-        prev_txt = ""
-        if prev:
-            prev_txt = (f"Только что показан отчёт {prev.intent} за {prev.d1}—{prev.d2}, рестораны: "
-                        f"{', '.join(prev.deps)}.")
+    async def route(self, question: str, prev: Any, today: date) -> tuple[list[Route] | None, float]:
+        """Вопрос → список отчётов (1–4) или None, если вопрос для полного ассистента."""
+        q = re.sub(r"\(голосовое сообщение, расшифровка\)\s*", "", question).strip()
+        prev_list = prev if isinstance(prev, list) else ([prev] if prev else [])
+        prev_txt = ("Только что показан отчёт: " + "; ".join(r.describe() for r in prev_list) + ".") if prev_list else ""
         system = ROUTER_SYSTEM.format(
             intents="\n".join(f"- {k}: {v}" for k, v in INTENTS.items()), today=today.isoformat(),
             weekday=WEEKDAYS[today.weekday()], restaurant=self.org.restaurant or "—",
             chain=", ".join(self.org.chain_departments) or "—",
             deps=", ".join(self.org.allowed_departments or self.org.chain_departments) or "—", prev=prev_txt)
         resp = await self.client.messages.create(
-            model=self.model, max_tokens=300, system=system,
-            messages=[{"role": "user", "content": q[:1000]}],
+            model=self.model, max_tokens=800, system=system,
+            messages=[{"role": "user", "content": q[:3000]}],
             **self._thinking(),
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": ROUTER_SCHEMA}},
         )
         cost = cost_usd(getattr(resp, "model", self.model) or self.model, getattr(resp, "usage", None))
         text = next((b.text for b in resp.content if getattr(b, "type", "") == "text"), "")
         try:
-            r = json.loads(text)
+            data = json.loads(text)
+        except ValueError:
+            return None, cost
+        reqs = data.get("requests") if isinstance(data, dict) and "requests" in data else [data]
+        if not isinstance(reqs, list) or not reqs:
+            return None, cost
+        routes: list[Route] = []
+        for r in reqs[:MAX_PARTS]:
+            route = self._one(r, today)
+            if route is None:
+                return None, cost          # хоть одну часть не собрать готовым отчётом — отвечает ассистент
+            if route.key() not in {x.key() for x in routes}:
+                routes.append(route)
+        return routes, cost
+
+    def _one(self, r: Any, today: date) -> Route | None:
+        try:
+            intent = r["intent"]
             d1, d2 = date.fromisoformat(r["date_from"]), date.fromisoformat(r["date_to"])
-        except (ValueError, KeyError, TypeError):
-            return None, cost
-        if r.get("intent") not in INTENTS or r["intent"] == "other":
-            return None, cost
+            cf, ct = (r.get("compare_from") or "").strip(), (r.get("compare_to") or "").strip()
+            cmp = (date.fromisoformat(cf), date.fromisoformat(ct)) if cf and ct else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if intent not in INTENTS or intent == "other":
+            return None
         if d1 > d2 or d2 > today or (d2 - d1).days > 366:
-            return None, cost
-        if r["intent"] in ("stock", "on_shift"):
+            return None
+        if cmp and (cmp[0] > cmp[1] or cmp[1] > today or (cmp[1] - cmp[0]).days > 366):
+            return None
+        item = str(r.get("item") or "").strip()[:100]
+        if intent in ("dish", "waiter") and not item:
+            return None
+        if intent in ("stock", "on_shift"):
             d1 = d2 = today
-        if r["scope"] == "chain":
+        if r.get("scope") == "chain":
             deps = list(self.org.chain_departments)
-        elif r["scope"] == "list":
+        elif r.get("scope") == "list":
             deps = [x for x in r.get("restaurants") or [] if x]
         else:
             deps = [self.org.restaurant] if self.org.restaurant else []
         try:
             deps = resolve_departments(ToolContext(iiko=None, org=self.org), deps)
         except Exception:
-            return None, cost       # нет доступа к названному ресторану — пусть ответит ассистент
-        return Route(r["intent"], d1, d2, deps), cost
+            return None       # нет доступа к названному ресторану — пусть ответит ассистент
+        return Route(intent, d1, d2, deps, cmp, item)
 
     # ---------- готовый ответ
-    async def answer(self, route: Route, today: date | None = None, comment: bool = True) -> QuickResult:
+    async def answer(self, routes: Route | list[Route], today: date | None = None, comment: bool = True) -> QuickResult:
+        routes = [routes] if isinstance(routes, Route) else list(routes)
         today = today or date.today()
-        live = route.d2 >= today or route.intent in ("stock", "on_shift")
-        key = (route.intent, route.d1, route.d2, tuple(route.deps), comment)
+        live = any(r.d2 >= today or r.intent in ("stock", "on_shift") for r in routes)
+        key = (tuple(r.key() for r in routes), comment)
         hit = self._cache.get(key)
         if hit and hit[0] > time.monotonic():
             res = hit[1]
-            return QuickResult(res.text, list(res.runs), list(res.attachments), 0.0, route)
+            return QuickResult(res.text, list(res.runs), list(res.attachments), 0.0, routes)
         ctx = ToolContext(iiko=self.iiko, org=self.org, store=ResultStore())
-        builder = getattr(self, f"_{route.intent}")
-        title, body, facts = await builder(ctx, route, today)
+        parts, all_facts = [], {}
+        for r in routes:
+            title, body, facts = await getattr(self, f"_{r.intent}")(ctx, r, today)
+            parts.append(f"{title}\n\n{body}".strip())
+            if facts:
+                all_facts[title] = facts
         cost = 0.0
-        text = f"{title}\n\n{body}".strip()
-        if comment and self.comments and facts:
-            c, cost = await self._comment(title, facts)
+        text = "\n\n— — —\n\n".join(parts)
+        if comment and self.comments and all_facts:
+            facts = next(iter(all_facts.values())) if len(all_facts) == 1 else all_facts
+            c, cost = await self._comment(" / ".join(all_facts), facts)
             if c:
                 text += f"\n\n💬 {c}"
         if live:
             text += f"\n\nДанные на {datetime.now():%H:%M}."
-        res = QuickResult(text, ctx.runs, ctx.attachments, cost, route)
+        res = QuickResult(text, ctx.runs, ctx.attachments, cost, routes)
         self._cache[key] = (time.monotonic() + (60 if live else 600), res, None)
         if len(self._cache) > 500:
             now = time.monotonic()
@@ -327,6 +411,16 @@ class QuickAnswers:
         return {"date_from": (d1 or r.d1).isoformat(), "date_to": (d2 or r.d2).isoformat(),
                 "departments": list(r.deps), **kw}
 
+    @staticmethod
+    def _cmp(r: Route) -> tuple[date, date]:
+        return r.cmp or compare_range(r.d1, r.d2)
+
+    async def _rows(self, ctx: ToolContext, r: Route, by: str, d1: date | None = None, d2: date | None = None,
+                    **kw: Any) -> list[dict]:
+        """Все строки разреза (без обрезки до топа)."""
+        d = await call_tool(ctx, "sales_breakdown", self._args(r, d1, d2, group_by=by, sort_by="revenue", limit=1000, **kw))
+        return d.get("строки") or []
+
     async def _totals(self, ctx: ToolContext, r: Route, today: date) -> tuple[str, dict]:
         cur = self._cur()
         now = await call_tool(ctx, "sales_summary", self._args(r, compare_previous=False))
@@ -336,8 +430,8 @@ class QuickAnswers:
                                  "средний_чек": t.get("средний_чек"), "гостей": t.get("гостей"),
                                  "фудкост_%": t.get("фудкост_%"), "скидки": t.get("скидки")}
         p = None
-        if not (r.d1 == r.d2 == today):        # сегодняшний день ещё идёт — с полным днём не сравниваем
-            c1, c2 = compare_range(r.d1, r.d2)
+        c1, c2 = self._cmp(r)
+        if r.cmp or not (r.d1 == r.d2 == today):   # сегодняшний день ещё идёт — с полным днём не сравниваем
             prev = await call_tool(ctx, "sales_summary", self._args(r, c1, c2, compare_previous=False))
             p = prev["итого"]
             facts["сравнение_с"] = period_name(c1, c2, today)
@@ -358,7 +452,6 @@ class QuickAnswers:
         if t.get("скидки"):
             lines.append(f"Скидки: {money(t.get('скидки'), cur)}")
         if p is not None:
-            c1, c2 = compare_range(r.d1, r.d2)
             note = " (сегодня — неполный день)" if r.d2 >= today else ""
             lines.append(f"\nСравнение: с {period_name(c1, c2, today)}{note}")
         if len(now.get("по_подразделениям") or []) > 1:
@@ -525,3 +618,185 @@ class QuickAnswers:
         body = ("\n".join(f"• {x.get('сотрудник')} — {x.get('должность') or ''}, с {str(x.get('начало', ''))[11:16]}"
                           for x in rows) if rows else "Сейчас открытых смен нет.")
         return self._head("🧑‍🍳", f"На смене: {len(rows)}", r, today), body, {}
+
+    # ---------- новые отчёты
+    async def _paytypes(self, ctx: ToolContext, r: Route, today: date):
+        rows, cur = await self._rows(ctx, r, "pay_type"), self._cur()
+        text = "\n".join(f"• {x['pay_type']} — {money(x.get('выручка_со_скидкой'), cur)} ({pct(x.get('доля_выручки_%'))}), "
+                         f"{plural(x.get('чеков') or 0, 'чек', 'чека', 'чеков')}" for x in rows)
+        return (self._head("💳", "Оплаты", r, today), text or "Продаж нет.",
+                {"оплаты": {x["pay_type"]: {"выручка": x.get("выручка_со_скидкой"), "доля_%": x.get("доля_выручки_%")}
+                            for x in rows}})
+
+    async def _weekdays(self, ctx: ToolContext, r: Route, today: date):
+        rows, cur = await self._rows(ctx, r, "weekday"), self._cur()
+        if not rows:
+            return self._head("📅", "По дням недели", r, today), "Продаж нет.", {}
+        days = [0] * 7
+        d = r.d1
+        while d <= r.d2:
+            days[d.weekday()] += 1
+            d += timedelta(days=1)
+
+        def wd(x: dict) -> int:
+            m = re.match(r"\s*(\d)", str(x.get("weekday")))
+            if m:
+                return int(m.group(1)) - 1
+            name = str(x.get("weekday")).casefold()
+            return next((i for i, w in enumerate(WEEKDAYS) if name.startswith(w[:3])), 0)
+
+        avg = []
+        for x in rows:
+            i = wd(x)
+            n = days[i] or 1
+            avg.append((i, (x.get("выручка_со_скидкой") or 0) / n, (x.get("чеков") or 0) / n, x.get("средний_чек"), days[i]))
+        avg.sort()
+        mx = max(a[1] for a in avg) or 1
+        lines = [f"{WD_SHORT[i]}  {'▇' * max(1, round(v / mx * 12))} {money(v, cur)} в день, {plural(round(c), 'чек', 'чека', 'чеков')}, "
+                 f"ср. чек {money(ac, cur)}" + (f" ({n} дн.)" if n != max(days) else "") for i, v, c, ac, n in avg]
+        best, worst = max(avg, key=lambda a: a[1]), min(avg, key=lambda a: a[1])
+        lines.append(f"\nСильнее всего — {WEEKDAYS[best[0]]}, слабее — {WEEKDAYS[worst[0]]}. Суммы — в среднем за один такой день.")
+        return (self._head("📅", "Выручка по дням недели", r, today), "\n".join(lines),
+                {"в_среднем_за_день": {WEEKDAYS[i]: round(v) for i, v, *_ in avg}})
+
+    async def _discounts(self, ctx: ToolContext, r: Route, today: date):
+        rows, cur = await self._rows(ctx, r, "discount_type"), self._cur()
+        total = sum(x.get("выручка_со_скидкой") or 0 for x in rows)
+        disc = [x for x in rows if (x.get("скидки") or 0) > 0]
+        s = sum(x.get("скидки") or 0 for x in disc)
+        base = total + s
+        body = [f"Скидки: {money(s, cur)} — {pct(s / base * 100 if base else 0)} от суммы без скидки"]
+        if disc:
+            body.append("\nПо видам:")
+            body += [f"• {x['discount_type']} — {money(x.get('скидки'), cur)}, {plural(x.get('чеков') or 0, 'чек', 'чека', 'чеков')}"
+                     for x in sorted(disc, key=lambda x: -(x.get("скидки") or 0))[:10]]
+        return (self._head("🏷", "Скидки", r, today), "\n".join(body),
+                {"скидки": round(s, 2), "доля_%": round(s / base * 100, 1) if base else 0,
+                 "по_видам": {x["discount_type"]: x.get("скидки") for x in disc}})
+
+    async def _abc(self, ctx: ToolContext, r: Route, today: date):
+        d = await call_tool(ctx, "menu_abc", self._args(r, limit=500))
+        rows, cur = d.get("блюда") or [], self._cur()
+        if not rows:
+            return self._head("🔤", "ABC меню", r, today), "Продаж нет.", {}
+        cls = lambda x: (x.get("ABC_выручка") or "?")
+        a = [x for x in rows if cls(x) == "A"]
+        c = sorted([x for x in rows if cls(x) == "C"], key=lambda x: x.get("выручка") or 0)
+        lines = [f"Блюд: {len(rows)} · A: {len(a)} · B: {sum(1 for x in rows if cls(x) == 'B')} · C: {len(c)} (по выручке)",
+                 "\nA — дают 80% выручки:"]
+        lines += [f"• {x['блюдо']} — {money(x.get('выручка'), cur)}, {num(x.get('продано_шт'))} шт"
+                  + (f", фудкост {pct(x.get('фудкост_%'))}" if x.get("фудкост_%") is not None else "") for x in a[:7]]
+        if c:
+            lines.append("\nC — кандидаты на пересмотр:")
+            lines += [f"• {x['блюдо']} — {money(x.get('выручка'), cur)}, {num(x.get('продано_шт'))} шт, класс {x.get('класс')}"
+                      for x in c[:10]]
+        lines.append("\nКласс — три буквы: выручка, количество, прибыль.")
+        return (self._head("🔤", "ABC-анализ меню", r, today), "\n".join(lines),
+                {"A": [x["блюдо"] for x in a[:7]], "C": {x["блюдо"]: x.get("выручка") for x in c[:10]}, "всего_блюд": len(rows)})
+
+    async def _dish(self, ctx: ToolContext, r: Route, today: date):
+        cur = self._cur()
+        rows = await self._rows(ctx, r, "dish")
+        found = find_rows(rows, "dish", r.item)[:5]
+        head = self._head("🍽", f"Блюдо «{r.item}»", r, today)
+        if not found:
+            return head, f"Продаж блюда «{r.item}» за этот период нет (или в iiko оно называется иначе).", {}
+        c1, c2 = self._cmp(r)
+        prev = {x["dish"]: x for x in await self._rows(ctx, r, "dish", c1, c2)}
+        by_w = await self._rows(ctx, r, "dish", group_by2="waiter")
+        lines, facts = [], {}
+        for x in found:
+            p = prev.get(x["dish"], {})
+            block = (f"{x['dish']}\nВыручка: {money(x.get('выручка_со_скидкой'), cur)}"
+                         f"{change(x.get('выручка_со_скидкой'), p.get('выручка_со_скидкой'))}\n"
+                         f"Продано: {num(x.get('блюд_шт'))} шт{change(x.get('блюд_шт'), p.get('блюд_шт'))} · "
+                         f"доля выручки {pct(x.get('доля_выручки_%'))}"
+                         + (f" · фудкост {pct(x.get('фудкост_%'))}" if x.get("фудкост_%") is not None else ""))
+            ws = sorted([w for w in by_w if w.get("dish") == x["dish"]], key=lambda w: -(w.get("блюд_шт") or 0))[:5]
+            if ws:
+                block += "\nКто продаёт: " + ", ".join(f"{w.get('waiter')} — {num(w.get('блюд_шт'))} шт" for w in ws)
+            lines.append(block)
+            facts[x["dish"]] = {"выручка": x.get("выручка_со_скидкой"), "шт": x.get("блюд_шт"),
+                                "выручка_раньше": p.get("выручка_со_скидкой"), "шт_раньше": p.get("блюд_шт"),
+                                "доля_%": x.get("доля_выручки_%"), "фудкост_%": x.get("фудкост_%")}
+        return head, "\n\n".join(lines) + f"\n\nСравнение: с {period_name(c1, c2, today)}", facts
+
+    async def _waiter(self, ctx: ToolContext, r: Route, today: date):
+        cur = self._cur()
+        d = await call_tool(ctx, "waiter_performance", self._args(r))
+        found = find_rows(d.get("официанты") or [], "официант", r.item)[:3]
+        head = self._head("👤", f"Сотрудник «{r.item}»", r, today)
+        if not found:
+            return head, f"Продаж у «{r.item}» за этот период нет (или в iiko имя записано иначе).", {}
+        c1, c2 = self._cmp(r)
+        pd = await call_tool(ctx, "waiter_performance", self._args(r, c1, c2))
+        prev = {x["официант"]: x for x in pd.get("официанты") or []}
+        dishes = await self._rows(ctx, r, "dish", group_by2="waiter")
+        blocks, facts = [], {}
+        for x in found:
+            p = prev.get(x["официант"], {})
+            up = x.get("допродажи_доля_выручки_%")
+            b = [x["официант"],
+                 f"Выручка: {money(x.get('выручка_со_скидкой'), cur)}{change(x.get('выручка_со_скидкой'), p.get('выручка_со_скидкой'))}",
+                 f"Чеков: {num(x.get('чеков'))}{change(x.get('чеков'), p.get('чеков'))}",
+                 f"Средний чек: {money(x.get('средний_чек'), cur)}{change(x.get('средний_чек'), p.get('средний_чек'))}"]
+            if up is not None:
+                b.append(f"Допродажи: {pct(up)} выручки{change(up, p.get('допродажи_доля_выручки_%'), points=True)}")
+            top = sorted([w for w in dishes if w.get("waiter") == x["официант"]],
+                         key=lambda w: -(w.get("выручка_со_скидкой") or 0))[:5]
+            if top:
+                b.append("Чаще продаёт: " + ", ".join(f"{w.get('dish')} ({num(w.get('блюд_шт'))} шт)" for w in top))
+            blocks.append("\n".join(b))
+            facts[x["официант"]] = {"выручка": x.get("выручка_со_скидкой"), "чеков": x.get("чеков"),
+                                    "средний_чек": x.get("средний_чек"), "допродажи_%": up,
+                                    "выручка_раньше": p.get("выручка_со_скидкой"), "средний_чек_раньше": p.get("средний_чек")}
+        return head, "\n\n".join(blocks) + f"\n\nСравнение: с {period_name(c1, c2, today)}", facts
+
+    async def _why(self, ctx: ToolContext, r: Route, today: date):
+        """Почему изменилась выручка — всё считает код: эффект чеков и среднего чека, кто дал изменение."""
+        cur = self._cur()
+        c1, c2 = self._cmp(r)
+        now = (await call_tool(ctx, "sales_summary", self._args(r, compare_previous=False)))["итого"]
+        was = (await call_tool(ctx, "sales_summary", self._args(r, c1, c2, compare_previous=False)))["итого"]
+        r1, r0 = now.get("выручка_со_скидкой") or 0, was.get("выручка_со_скидкой") or 0
+        n1, n0 = now.get("чеков") or 0, was.get("чеков") or 0
+        a1, a0 = (r1 / n1 if n1 else 0), (r0 / n0 if n0 else 0)
+        delta = r1 - r0
+        eff_checks, eff_avg = (n1 - n0) * a0, n1 * (a1 - a0)   # в сумме = delta
+        up = delta >= 0
+        sign = lambda v: ("+" if v > 0 else "−" if v < 0 else "") + money(abs(v), cur)
+        head = (f"{'📈' if up else '📉'} Почему {'выросла' if up else 'упала'} выручка · {self._scope(r.deps)}\n"
+                f"{period_name(r.d1, r.d2, today)} против {period_name(c1, c2, today)}")
+        lines = [f"Выручка: {money(r1, cur)} против {money(r0, cur)} — {sign(delta)}{change(r1, r0)}",
+                 f"• из-за числа чеков: {sign(eff_checks)} ({num(n0)} → {num(n1)})",
+                 f"• из-за среднего чека: {sign(eff_avg)} ({money(a0, cur)} → {money(a1, cur)})"]
+        if now.get("гостей") is not None and was.get("гостей") is not None:
+            lines.append(f"• гостей: {num(was.get('гостей'))} → {num(now.get('гостей'))}")
+        if r.d2 >= today:
+            lines.append("Сегодня — неполный день, часть разницы закроется к вечеру.")
+        facts: dict[str, Any] = {"почему": True, "выручка": r1, "выручка_раньше": r0, "разница": round(delta, 2),
+                                 "изменение_%": round(delta / r0 * 100, 1) if r0 else None,
+                                 "эффект_чеков": round(eff_checks, 2), "эффект_среднего_чека": round(eff_avg, 2),
+                                 "чеков": n1, "чеков_раньше": n0, "средний_чек": round(a1, 2), "средний_чек_раньше": round(a0, 2)}
+        dims = [("dish_group", "Группы блюд"), ("waiter", "Официанты"), ("hour", "Часы"), ("dish", "Блюда")]
+        if len(r.deps) > 1:
+            dims.insert(0, ("department", "Рестораны"))
+        for by, title in dims:
+            try:
+                cur_rows = {str(x.get(by)): x.get("выручка_со_скидкой") or 0 for x in await self._rows(ctx, r, by)}
+                old_rows = {str(x.get(by)): x.get("выручка_со_скидкой") or 0 for x in await self._rows(ctx, r, by, c1, c2)}
+            except Exception as e:
+                log.info("разрез %s недоступен: %s", by, e)
+                continue
+            diffs = [(k, cur_rows.get(k, 0) - old_rows.get(k, 0)) for k in set(cur_rows) | set(old_rows)]
+            diffs = [d for d in diffs if (d[1] > 0) == up and abs(d[1]) >= 1]
+            diffs.sort(key=lambda d: -abs(d[1]))
+            if not diffs:
+                continue
+            name = (lambda k: f"{int(float(k)):02d}:00") if by == "hour" else (lambda k: k)
+            lines.append(f"\n{title} — больше всего {'прибавили' if up else 'потеряли'}:")
+            lines += [f"• {name(k)}: {sign(v)} ({money(old_rows.get(k, 0), cur)} → {money(cur_rows.get(k, 0), cur)})"
+                      for k, v in diffs[:3]]
+            facts[title] = {name(k): round(v, 2) for k, v in diffs[:3]}
+        lines.append("\nВсе суммы посчитаны по данным iiko, причины — по тому, где изменилась выручка.")
+        return head, "\n".join(lines), facts

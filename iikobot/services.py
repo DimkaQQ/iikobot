@@ -104,8 +104,8 @@ class Services:
         if left == 0:
             self.usage.record(user, "quick", route_cost, self.quick.model, question)
             return Answer("На сегодня лимит сложных вопросов исчерпан. Готовые отчёты работают без ограничений: "
-                          "выручка, блюда, официанты, касса, склад, удаления — спросите, например, "
-                          "«выручка за вчера» или «кто на смене».", [], kind="quick", cost=route_cost)
+                          "выручка, блюда, официанты, оплаты, скидки, касса, склад, удаления, «почему упала выручка» — "
+                          "спросите, например, «выручка за вчера» или «кто на смене».", [], kind="quick", cost=route_cost)
         try:
             ans = await self.assistant.ask(conv, question)
         except Exception as e:
@@ -117,15 +117,16 @@ class Services:
         self.usage.record(user, "smart", ans.cost, self.assistant.model, question)
         return ans
 
-    async def _quick_answer(self, conv: Conversation, route: Route, user: str, question: str,
+    async def _quick_answer(self, conv: Conversation, route: Route | list[Route], user: str, question: str,
                             extra_cost: float = 0.0) -> Answer:
+        routes = [route] if isinstance(route, Route) else list(route)
         try:
-            res = await self.quick.answer(route)
+            res = await self.quick.answer(routes)
         except Exception as e:
             log.exception("готовый отчёт не собран")
             self.usage.record(user, "quick", extra_cost, self.quick.model, question)
             return Answer(f"iiko не отдал данные: {e}", [], kind="quick", cost=extra_cost)
-        conv.last_route = route
+        conv.last_route = routes
         # ассистент должен знать, что пользователь уже видел — для вопросов «а почему?»
         conv.notes[:] = [n for n in conv.notes if not n.startswith("пользователю показан готовый отчёт")][-2:]
         conv.notes.append("пользователю показан готовый отчёт (цифры из iiko):\n" + res.text[:1500])

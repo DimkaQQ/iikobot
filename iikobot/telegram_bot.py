@@ -18,6 +18,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineK
 
 from .assistant import Answer, Conversation
 from .config import Settings
+from .inbox import Inbox
 from .services import Services
 from .speech import SpeechError
 
@@ -33,7 +34,10 @@ HELP = (
     "• Что упало по сравнению с прошлой неделей?\n"
     "• Удаления за неделю по официантам\n"
     "• ABC-анализ меню за месяц в Google Таблицу\n"
-    "• Остатки лосося / отрицательные остатки на складах\n\n"
+    "• Остатки лосося / отрицательные остатки на складах\n"
+    "• Почему вчера упала выручка?\n"
+    "• Сравни ноябрь с октябрём · Как продаётся рибай? · Как работает Анна?\n\n"
+    "Можно спросить несколько вещей сразу или отправить несколько сообщений подряд — отвечу на всё вместе.\n"
     "Быстрые отчёты: /day — за вчера, /week — прошлая неделя, /month — этот месяц\n"
     "/app — открыть приложение с дашбордами и отчётами\n"
     "/new — новый разговор, /departments — подразделения из iiko"
@@ -75,6 +79,8 @@ class IikoBot:
         self.username = ""
         # «Откуда данные» по каждому ответу: id кнопки → текст справки (последние 2000 ответов)
         self._sources: OrderedDict[str, str] = OrderedDict()
+        # сообщения и голосовые подряд склеиваются в один вопрос; пришедшие во время ответа — ждут очереди
+        self.inbox = Inbox(lambda chat, text: self.answer(chat, text))
         self._register()
 
     def web_url(self) -> str:
@@ -96,8 +102,7 @@ class IikoBot:
         """Вопрос → ответ. report=day/week/month — готовый отчёт руководителю без вопроса ИИ."""
         lock = self.svc.lock(chat_id)
         if lock.locked() and reply_to:
-            await reply_to.answer("Ещё отвечаю на предыдущий вопрос, подождите.")
-            return
+            await reply_to.answer("Ещё отвечаю на предыдущий вопрос — отвечу и на этот следом.")
         async with lock:
             async def typing() -> None:
                 while True:
@@ -229,7 +234,9 @@ class IikoBot:
             if media.duration and media.duration > 300:
                 await m.answer("Голосовое длиннее 5 минут — сократите, пожалуйста.")
                 return
+            slot = self.inbox.reserve(m.chat.id)        # место в очереди — чтобы не перепутать порядок
             await self.bot.send_chat_action(m.chat.id, ChatAction.TYPING)
+            text = None
             try:
                 buf = io.BytesIO()
                 await self.bot.download(media, destination=buf)
@@ -237,13 +244,13 @@ class IikoBot:
                 text = await self.stt.transcribe(buf.getvalue(), name)
             except SpeechError as e:
                 await m.answer(f"Не разобрал голосовое: {e}. Попробуйте ещё раз или напишите текстом.")
-                return
             except Exception as e:
                 log.exception("распознавание")
                 await m.answer(f"Ошибка распознавания: {type(e).__name__}: {e}")
-                return
-            await m.answer(f"🎤 «{text}»")
-            await self.answer(m.chat.id, f"(голосовое сообщение, расшифровка) {text}", reply_to=m)
+            finally:
+                slot.set_result(f"(голосовое сообщение, расшифровка) {text}" if text else None)
+            if text:
+                await m.answer(f"🎤 «{text}»")
 
         @dp.callback_query(F.data.startswith("src:"))
         async def on_sources(c: CallbackQuery) -> None:
@@ -289,7 +296,7 @@ class IikoBot:
             if not self.allowed(m):
                 await m.answer("Нет доступа.")
                 return
-            await self.answer(m.chat.id, m.text or "", reply_to=m)
+            self.inbox.add(m.chat.id, m.text or "")
 
     # ------------------------------------------------------------ ежедневный отчёт
     async def daily_report_loop(self) -> None:

@@ -70,7 +70,7 @@ async def test_question_answered_by_code_with_grounded_comment(svc):
     assert ans.cost < 0.002                                  # маршрут + комментарий на Haiku — доли цента
     d = ans.sources_detail(demo=True)
     assert "за " + y.strftime("%d.%m.%Y") in d and "Ресторан А" in d
-    assert svc.conversation(1).last_route.intent == "summary"
+    assert svc.conversation(1).last_route[0].intent == "summary"
     assert "готовый отчёт" in svc.conversation(1).notes[-1]
 
 
@@ -150,3 +150,108 @@ async def test_fast_model_can_be_opus(svc):
     ans = await svc.ask(1, "выручка вчера")
     assert ans.kind == "quick"
     assert all("thinking" not in c for c in fake.calls)   # Opus 5.5 не принимает thinking: disabled
+
+
+# ---------------------------------------------------------------- несколько вопросов, новые отчёты, «почему»
+from iikobot.quick import name_matches  # noqa: E402
+
+
+def req(intent, d1, d2=None, scope="my", restaurants=(), cmp=None, item=""):
+    return {"intent": intent, "date_from": d1.isoformat(), "date_to": (d2 or d1).isoformat(), "scope": scope,
+            "restaurants": list(restaurants), "compare_from": cmp[0].isoformat() if cmp else "",
+            "compare_to": cmp[1].isoformat() if cmp else "", "item": item}
+
+
+async def test_several_questions_in_one_message_get_one_answer(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [req("summary", y), req("dishes", y), req("on_shift", y)]}], comments=[""])
+    svc.quick.client = svc.assistant.client = fake
+    ans = await svc.ask(1, "выручка и топ блюд за вчера, и кто сейчас на смене?")
+    assert ans.kind == "quick"
+    for part in ("💰 Выручка", "🍽 Топ блюд", "На смене"):
+        assert part in ans.text
+    assert ans.text.count("— — —") == 2
+    assert [r.intent for r in svc.conversation(1).last_route] == ["summary", "dishes", "on_shift"]
+    comment_calls = [c for c in fake.calls if "format" not in c.get("output_config", {}) and not c.get("agent")]
+    assert len(comment_calls) == 1                      # один комментарий на весь ответ
+
+
+async def test_one_unknown_part_sends_whole_question_to_assistant(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [req("summary", y), req("other", y)]}], agent=["Сделал график."])
+    svc.quick.client = svc.assistant.client = fake
+    ans = await svc.ask(1, "выручка за вчера и нарисуй график по часам")
+    assert ans.kind == "smart"
+
+
+@pytest.mark.parametrize("intent,item,expect", [
+    ("paytypes", "", "Банковские карты"),
+    ("weekdays", "", "Сильнее всего"),
+    ("discounts", "", "Скидка 10% постоянным"),
+    ("abc", "", "A — дают 80% выручки"),
+    ("dish", "рибай", "Стейк рибай"),
+    ("waiter", "Анну Иванову", "Иванова Анна"),
+])
+async def test_new_reports(svc, intent, item, expect):
+    y = date.today() - timedelta(days=1)
+    svc.quick.client = Fake(routes=[{"requests": [req(intent, y - timedelta(days=27), y, item=item)]}], comments=[""])
+    ans = await svc.ask(1, "вопрос")
+    assert ans.kind == "quick" and expect in ans.text, ans.text
+
+
+async def test_unknown_dish_is_reported_honestly(svc):
+    y = date.today() - timedelta(days=1)
+    svc.quick.client = Fake(routes=[{"requests": [req("dish", y, item="борщ по-флотски")]}], comments=[""])
+    ans = await svc.ask(1, "сколько продали борща")
+    assert "нет" in ans.text and "💬" not in ans.text
+
+
+async def test_why_is_computed_by_code(svc):
+    y = date.today() - timedelta(days=1)
+    from iikobot.tools import ResultStore, ToolContext, call_tool
+    ctx = ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore())
+    now = (await call_tool(ctx, "sales_summary", {"date_from": y.isoformat(), "date_to": y.isoformat(),
+                                                   "departments": ["Ресторан А"], "compare_previous": False}))["итого"]
+    w = y - timedelta(days=7)
+    was = (await call_tool(ctx, "sales_summary", {"date_from": w.isoformat(), "date_to": w.isoformat(),
+                                                   "departments": ["Ресторан А"], "compare_previous": False}))["итого"]
+    fake = Fake(routes=[{"requests": [req("why", y)]}],
+                comments=["Главная причина — число чеков, средний чек почти не изменился."])
+    svc.quick.client = svc.assistant.client = fake
+    ans = await svc.ask(1, "почему вчера упала выручка?")
+    assert ans.kind == "quick" and "Почему" in ans.text
+    assert not any(c.get("agent") for c in fake.calls)
+    assert f"{round(now['выручка_со_скидкой']):,}".replace(",", " ") in ans.text
+    assert f"{round(was['выручка_со_скидкой']):,}".replace(",", " ") in ans.text
+    assert "из-за числа чеков" in ans.text and "из-за среднего чека" in ans.text
+    assert "Официанты —" in ans.text and "💬 Главная причина" in ans.text
+
+
+async def test_why_effects_add_up(svc):
+    y = date.today() - timedelta(days=1)
+    r = Route("why", y - timedelta(days=6), y, ["Ресторан А"])
+    from iikobot.tools import ResultStore, ToolContext
+    _, _, f = await svc.quick._why(ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore()), r, date.today())
+    assert f["эффект_чеков"] + f["эффект_среднего_чека"] == pytest.approx(f["разница"], abs=0.02)
+
+
+async def test_explicit_comparison_period(svc):
+    t = date.today()
+    m1 = (t.replace(day=1) - timedelta(days=1)).replace(day=1)        # прошлый месяц
+    m1_end = t.replace(day=1) - timedelta(days=1)
+    m0_end = m1 - timedelta(days=1)
+    m0 = m0_end.replace(day=1)                                         # позапрошлый
+    svc.quick.client = Fake(routes=[{"requests": [req("summary", m1, m1_end, cmp=(m0, m0_end))]}], comments=[""])
+    ans = await svc.ask(1, "сравни прошлый месяц с позапрошлым")
+    from iikobot.quick import period_name
+    assert f"Сравнение: с {period_name(m0, m0_end, t)}" in ans.text
+
+
+def test_name_matching():
+    assert name_matches("Анну", "Иванова Анна")
+    assert name_matches("анна иванова", "Иванова Анна")
+    assert name_matches("рибай", "Стейк рибай")
+    assert name_matches("цезаря", "Салат Цезарь с курицей")
+    assert not name_matches("Олег", "Иванова Анна")
+    assert not name_matches("стейк", "Цезарь с курицей")
+    assert not name_matches("", "Иванова Анна")

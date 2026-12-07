@@ -126,7 +126,7 @@ class Conversation:
     data_fetched: bool = False
     store: ResultStore = field(default_factory=ResultStore)
     notes: list[str] = field(default_factory=list)  # что произошло между вопросами (подтверждённые действия)
-    last_route: Any = None   # последний готовый отчёт (quick.Route) — для уточнений «а за неделю?»
+    last_route: Any = None   # последний готовый отчёт (список quick.Route) — для уточнений «а за неделю?»
 
     def reset(self) -> None:
         self.messages.clear()
