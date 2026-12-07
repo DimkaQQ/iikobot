@@ -441,6 +441,7 @@ async def main() -> None:
     svc = Services(s)
     app = WebApp(s, svc)
     runner = await app.start()
+    svc.start_background()
     print(f"Откройте http://localhost:{app.port}" + (" — демо-вход доступен" if s.demo else ""))
     try:
         await asyncio.Event().wait()

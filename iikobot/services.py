@@ -40,8 +40,43 @@ class Services:
         self.usage = UsageLog()
         # одинаковые запросы к iiko в течение минуты берутся из памяти (0 — выключить)
         self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
+        self.history, self.history_sync = self._history()
+        self._tasks: list[asyncio.Task] = []
         self.conversations: dict[Any, Conversation] = {}
         self.locks: dict[Any, asyncio.Lock] = {}
+
+    def _history(self):
+        """Своя база истории продаж (DB_ENABLED, по умолчанию включена): прошлые дни — из неё, а не из iiko."""
+        if os.getenv("DB_ENABLED", "true").lower() in ("0", "false", "no"):
+            return None, None
+        from .store import HistoryStore, HistorySync
+        try:
+            store = HistoryStore(os.getenv("DB_PATH", "data/iikobot.db"))
+        except Exception as e:
+            log.warning("база истории не открылась, всё будет из iiko: %s", e)
+            return None, None
+        org = self.s.org
+        deps = org.allowed_departments or sorted(set(org.chain_departments + ([org.restaurant] if org.restaurant else []))) \
+            or None
+        self.iiko.local = store
+        return store, HistorySync(self.iiko, store, deps)
+
+    def start_background(self) -> None:
+        """Фоновые задачи: загрузка истории в базу и её ночное обновление."""
+        if self.history_sync is not None and not self._tasks:
+            self._tasks.append(asyncio.create_task(self.history_sync.run_forever()))
+
+    def history_status(self) -> str:
+        if self.history is None:
+            return "База истории выключена (DB_ENABLED=false) — все данные берутся из iiko."
+        st = self.history.status()
+        if not any(v["дней"] for v in st.values()):
+            return "База истории: ещё загружается из iiko."
+        names = {"orders": "заказы", "items": "блюда", "groups": "группы блюд", "categories": "категории блюд",
+                 "deleted": "удаления"}
+        lines = [f"   {names.get(n, n)}: {v['дней']} дн. ({v['с']} — {v['по']}), {v['строк']} строк"
+                 for n, v in st.items()]
+        return "База истории (прошлые дни отвечаются из неё, без запросов в iiko):\n" + "\n".join(lines)
 
     def conversation(self, key: Any) -> Conversation:
         return self.conversations.setdefault(key, Conversation())
@@ -133,7 +168,11 @@ class Services:
         return ActionResult(True, f"{a.action_id} выполнено в iiko (HTTP {status}). Ответ iiko: {detail[:3000]}")
 
     async def close(self) -> None:
+        for t in self._tasks:
+            t.cancel()
         await self.iiko.close()
+        if self.history is not None:
+            self.history.close()
 
 
 # ---------------------------------------------------------------- Excel из сохранённых результатов iiko

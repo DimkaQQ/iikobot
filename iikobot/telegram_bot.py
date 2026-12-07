@@ -205,7 +205,7 @@ class IikoBot:
             if admins and m.from_user and m.from_user.id not in admins:
                 await m.answer("Расходы видит только администратор (ADMIN_USERS).")
                 return
-            await m.answer("💸 Расходы на ИИ\n\n" + self.svc.usage.summary())
+            await m.answer("💸 Расходы на ИИ\n\n" + self.svc.usage.summary() + "\n\n" + self.svc.history_status())
 
         @dp.message(Command("departments"))
         async def on_departments(m: Message) -> None:
@@ -343,6 +343,7 @@ class IikoBot:
             BotCommand(command="help", description="Что я умею"),
             BotCommand(command="usage", description="Расходы на ИИ"),
         ])
+        self.svc.start_background()
         daily = asyncio.create_task(self.daily_report_loop())
         try:
             await self.dp.start_polling(self.bot)

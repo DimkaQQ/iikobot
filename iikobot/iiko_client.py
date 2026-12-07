@@ -128,6 +128,8 @@ class IikoClient:
         self.cache_live_seconds = 0
         self.cache_past_seconds = 600
         self._olap_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        # Своя база истории (store.HistoryStore): окончательные прошлые дни берутся из неё, а не из iiko.
+        self.local: Any = None
 
     # ---------- авторизация ----------
     async def _auth(self) -> str:
@@ -196,17 +198,47 @@ class IikoClient:
     # ---------- отчёты ----------
     async def olap_columns(self, report_type: str) -> dict[str, dict[str, Any]]:
         if report_type not in self._olap_columns:
-            r = await self._request("GET", "/v2/reports/olap/columns", params={"reportType": report_type})
-            self._olap_columns[report_type] = r.json()
+            try:
+                r = await self._request("GET", "/v2/reports/olap/columns", params={"reportType": report_type})
+                self._olap_columns[report_type] = r.json()
+                if self.local is not None:
+                    self.local.set_meta(f"columns:{report_type}", self._olap_columns[report_type])
+            except (IikoError, httpx.HTTPError):
+                saved = self.local.meta(f"columns:{report_type}") if self.local is not None else None
+                if not saved:
+                    raise
+                log.warning("iiko недоступен — список полей %s взят из базы", report_type)
+                return saved
         return self._olap_columns[report_type]
 
     async def olap(self, report_type: str, group_by: list[str], aggregates: list[str],
                    date_from: date, date_to: date, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """OLAP-отчёт v2. Период включает обе даты.
 
-        По рекомендации iiko длинные периоды запрашиваются кусками не длиннее месяца, строки
-        с одинаковыми значениями группировки складываются.
+        Окончательные прошлые дни — из своей базы (если она подключена и запрос в ней собирается),
+        остальное — из iiko кусками не длиннее месяца; строки с одинаковой группировкой складываются.
         """
+        if self.local is not None:
+            plan = self.local.plan(report_type, group_by, aggregates, filters)
+            if plan:
+                table, rest = plan
+                cut = self.local.final_until(table, date_from, date_to)
+                if cut is not None:
+                    from .store import merge_rows
+                    rows = self.local.query(table, group_by, aggregates, rest, date_from, cut)
+                    if cut < date_to:
+                        more = await self.olap_remote(report_type, group_by, aggregates,
+                                                      cut + timedelta(days=1), date_to, filters, cached=True)
+                        rows = merge_rows([rows, more], group_by, aggregates)
+                    return rows
+        return await self.olap_remote(report_type, group_by, aggregates, date_from, date_to, filters, cached=True)
+
+    async def olap_remote(self, report_type: str, group_by: list[str], aggregates: list[str],
+                          date_from: date, date_to: date, filters: dict[str, Any] | None = None,
+                          cached: bool = False) -> list[dict[str, Any]]:
+        """OLAP напрямую из iiko (без своей базы); cached — можно взять из короткого кэша в памяти."""
+        if not cached:
+            return await self._olap_uncached(report_type, group_by, aggregates, date_from, date_to, filters)
         key = ""
         if self.cache_live_seconds > 0:
             key = json.dumps([report_type, group_by, aggregates, str(date_from), str(date_to), filters],
