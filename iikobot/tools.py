@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import operator
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable
@@ -52,6 +53,7 @@ class ToolRun:
     args: dict[str, Any]
     ok: bool
     summary: str
+    info: dict[str, Any] = field(default_factory=dict)   # период, сравнение, подразделения — для «Откуда данные»
 
 
 class ResultStore:
@@ -626,6 +628,11 @@ _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.Div: operator.truediv, ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Pow: operator.pow}
 
 
+_FUNCS = {"abs": abs, "round": round, "min": min, "max": max}
+_SPLIT = re.compile(r";|\n|,\s+")
+_NORMALIZE = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "\u00a0": "", "\u202f": "", " ": ""})
+
+
 def safe_eval(expr: str) -> float:
     def ev(n: ast.AST) -> float:
         if isinstance(n, ast.Expression):
@@ -636,20 +643,40 @@ def safe_eval(expr: str) -> float:
             return _OPS[type(n.op)](ev(n.left), ev(n.right))
         if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS:
             return _OPS[type(n.op)](ev(n.operand))
-        raise ToolInputError("Разрешены только числа, + - * / ** и скобки")
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FUNCS and not n.keywords:
+            return _FUNCS[n.func.id](*(ev(a) for a in n.args))
+        raise ToolInputError("Разрешены только числа, + - * / **, скобки и abs/round/min/max")
     if len(expr) > 500:
         raise ToolInputError("Слишком длинное выражение")
-    return ev(ast.parse(expr.replace(",", ".").replace(" ", ""), mode="eval"))
+    s = expr.translate(_NORMALIZE).replace(",", ".")
+    if s.endswith("%"):
+        s = f"({s[:-1]})/100"
+    return ev(ast.parse(s, mode="eval"))
+
+
+def _calc_one(expr: str) -> float:
+    try:
+        return round(safe_eval(expr), 4)
+    except ZeroDivisionError:
+        raise ToolInputError(f"Деление на ноль: {expr}")
+    except (SyntaxError, TypeError, ValueError):
+        raise ToolInputError(f"Не удалось разобрать «{expr}». Одно выражение — одна формула; "
+                             "несколько считай через expressions")
 
 
 async def calculate(ctx: ToolContext, args: dict) -> dict:
-    expr = str(args.get("expression", ""))
-    try:
-        return {"выражение": expr, "результат": round(safe_eval(expr), 4)}
-    except ZeroDivisionError:
-        raise ToolInputError("Деление на ноль")
-    except SyntaxError:
-        raise ToolInputError("Не удалось разобрать выражение")
+    exprs = [str(e) for e in (args.get("expressions") or []) if str(e).strip()]
+    if args.get("expression"):
+        # несколько формул в одной строке через «;», перенос строки или «, »
+        exprs = [e for e in _SPLIT.split(str(args["expression"])) if e.strip()] + exprs
+    if not exprs:
+        raise ToolInputError("Передай expression или expressions")
+    if len(exprs) > 30:
+        raise ToolInputError("Не больше 30 формул за раз")
+    results = [{"выражение": e.strip(), "результат": _calc_one(e)} for e in exprs]
+    if len(results) == 1:
+        return results[0]
+    return {"результаты": results}
 
 
 async def export_to_google_sheets(ctx: ToolContext, args: dict) -> dict:
@@ -1114,10 +1141,12 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
     }, iiko_api_call),
     ({
         "name": "calculate",
-        "description": "Калькулятор. Любую арифметику (разницы, доли, проценты, суммы нескольких чисел) делай только через него, подставляя числа из ответов iiko.",
+        "description": "Калькулятор. Любую арифметику (разницы, доли, проценты, суммы нескольких чисел) делай только через него, подставляя числа из ответов iiko. Несколько формул — одним вызовом через expressions.",
         "input_schema": {"type": "object", "properties": {
-            "expression": {"type": "string", "description": "Например (125000-98000)/98000*100"},
-        }, "required": ["expression"]},
+            "expression": {"type": "string", "description": "Одна формула, например (125000-98000)/98000*100"},
+            "expressions": {"type": "array", "items": {"type": "string"},
+                            "description": "Несколько формул сразу, например [\"291820-334099\", \"(99-118)/118*100\"]"},
+        }},
     }, calculate),
 ]
 
@@ -1168,7 +1197,21 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + ' …[ОБРЕЗАНО: полные данные доступны для выгрузки по result_id; уточни фильтр или уменьши limit]'
     summary = data.get("source", name) if isinstance(data, dict) else name
-    if isinstance(data, dict) and "период" in data:
-        summary += f", {data['период']}"
-    ctx.runs.append(ToolRun(name, args, True, summary))
+    info: dict[str, Any] = {}
+    if isinstance(data, dict):
+        if "период" in data:
+            summary += f", {data['период']}"
+            info["period"] = data["период"]
+        prev = data.get("предыдущий_период")
+        compare = prev.get("период") if isinstance(prev, dict) else data.get("сравнение_с")
+        if compare:
+            info["compare"] = compare
+        if data.get("подразделения"):
+            info["deps"] = data["подразделения"]
+        if data.get("на_момент"):
+            info["at"] = data["на_момент"]
+        if name == "calculate":
+            calcs = data.get("результаты") or [data]
+            info["calcs"] = [(c["выражение"], c["результат"]) for c in calcs]
+    ctx.runs.append(ToolRun(name, args, True, summary, info))
     return text, False

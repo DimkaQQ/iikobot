@@ -575,7 +575,7 @@ export async function reports(root) {
       const box = out.querySelector('#ai'); box.hidden = false; out.querySelector('#ai-text').innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
       try {
         const res = await api('/api/chat', { thread: 'report', fresh: true, text: `Подготовь текст отчёта для руководителя сети: ${scopeLabel()} (${deps().join(', ')}), период ${r.from} — ${r.to}. Разделы: ${done.map((x) => x.title).join(', ')}. Коротко: главное, что выросло/упало и почему по данным, что требует внимания. Без таблиц и графиков.` });
-        out.querySelector('#ai-text').textContent = res.text + (res.sources ? '\n\n' + res.sources : '');
+        out.querySelector('#ai-text').textContent = res.text;
       } catch (er) { out.querySelector('#ai-text').textContent = er.message; } finally { b.disabled = false; b.innerHTML = was; }
     });
     out.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -634,7 +634,7 @@ export async function assistant(root) {
   const msgHTML = (m, i) => {
     if (m.role === 'me') return `<div class="msg me">${m.voice ? `<div class="voice">${icon('mic', 14)}голосом</div>` : ''}${esc(m.text)}</div>`;
     if (m.pending) return '<div class="msg bot"><span class="typing" aria-label="Думаю"><i></i><i></i><i></i></span></div>';
-    return `<div class="msg bot">${linkify(esc(m.text))}${(m.images || []).map((im) => `<img src="${im.src}" alt="${esc(im.caption || 'График')}">`).join('')}${(m.actions || []).map((a) => `<div class="act" data-i="${i}" data-a="${esc(a.id)}">${esc(a.summary)}${a.done ? `<div style="margin-top:6px"><b>${esc(a.done)}</b></div>` : `<div class="actions"><button class="btn primary" data-yes>Выполнить</button><button class="btn" data-no>Отмена</button></div>`}</div>`).join('')}${m.sources ? `<div class="sources">${linkify(esc(m.sources))}</div>` : ''}</div>`;
+    return `<div class="msg bot">${linkify(esc(m.text))}${(m.images || []).map((im) => `<img src="${im.src}" alt="${esc(im.caption || 'График')}">`).join('')}${(m.actions || []).map((a) => `<div class="act" data-i="${i}" data-a="${esc(a.id)}">${esc(a.summary)}${a.done ? `<div style="margin-top:6px"><b>${esc(a.done)}</b></div>` : `<div class="actions"><button class="btn primary" data-yes>Выполнить</button><button class="btn" data-no>Отмена</button></div>`}</div>`).join('')}${m.sources ? `<details class="sources"><summary>${m.source_errors ? 'Откуда данные (есть ошибки)' : 'Откуда данные'}</summary><div>${linkify(esc(m.sources))}</div></details>` : ''}${(m.links || []).length ? `<div class="sources">${m.links.map((l) => linkify(esc(l))).join('<br>')}</div>` : ''}</div>`;
   };
   const bindActions = () => chat.querySelectorAll('.act').forEach((box) => {
     const go = async (confirm) => {
@@ -656,7 +656,7 @@ export async function assistant(root) {
     render(); scroll();
     try {
       const res = await api('/api/chat', { text, voice });
-      chatLog[chatLog.length - 1] = { role: 'bot', text: res.text, sources: res.sources, images: res.images, actions: res.actions };
+      chatLog[chatLog.length - 1] = { role: 'bot', text: res.text, sources: res.sources, source_errors: res.source_errors, links: res.links, images: res.images, actions: res.actions };
       haptic('success');
     } catch (e) {
       chatLog[chatLog.length - 1] = { role: 'bot', text: e.message };

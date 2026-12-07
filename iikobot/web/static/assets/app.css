@@ -293,6 +293,11 @@ td.name { min-width: 150px; }
 .msg.bot { justify-self: start; background: var(--surface); border: 1px solid var(--rule); padding: 11px 14px; border-radius: 14px 14px 14px 4px; }
 .msg.bot img { display: block; max-width: 100%; border-radius: 8px; margin: 8px 0; background: #fff; }
 .msg .sources { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+.msg details.sources summary { cursor: pointer; list-style: none; color: var(--accent); font-weight: 500; white-space: normal; }
+.msg details.sources summary::-webkit-details-marker { display: none; }
+.msg details.sources summary::before { content: '▸ '; }
+.msg details.sources[open] summary::before { content: '▾ '; }
+.msg details.sources > div { margin-top: 8px; }
 .msg .act { margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--warning-soft); font-size: 13px; }
 .msg .act .actions { margin-top: 8px; }
 .typing { display: inline-flex; gap: 4px; padding: 4px 0; }

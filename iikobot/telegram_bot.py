@@ -5,6 +5,8 @@ import asyncio
 import io
 import logging
 import os
+import secrets
+from collections import OrderedDict
 from datetime import datetime, timedelta  # noqa: F401
 from zoneinfo import ZoneInfo
 
@@ -71,6 +73,8 @@ class IikoBot:
         self.dp = Dispatcher()
         self.web = None          # веб-приложение (iikobot.web.server.WebApp), если запущено
         self.username = ""
+        # «Откуда данные» по каждому ответу: id кнопки → текст справки (последние 2000 ответов)
+        self._sources: OrderedDict[str, str] = OrderedDict()
         self._register()
 
     def web_url(self) -> str:
@@ -108,12 +112,22 @@ class IikoBot:
     async def send(self, chat_id: int, ans: Answer) -> None:
         for a in ans.attachments:
             await self.bot.send_photo(chat_id, BufferedInputFile(a.data, "chart.png"), caption=a.caption or None)
-        footer = ans.sources_footer()
+        extra = list(ans.links)
         if self.s.demo:
-            footer = "🧪 ДЕМО-ДАННЫЕ — не из вашего iiko\n" + footer
-        text = ans.text + ("\n\n" + footer if footer else "")
-        for part in split_message(text):
-            await self.bot.send_message(chat_id, part, disable_web_page_preview=True)
+            extra.append("🧪 демо-данные")
+        text = ans.text + ("\n\n" + "\n".join(extra) if extra else "")
+        kb = None
+        if ans.has_sources():
+            sid = secrets.token_hex(6)
+            self._sources[sid] = ans.sources_detail(self.s.demo)
+            while len(self._sources) > 2000:
+                self._sources.popitem(last=False)
+            label = "⚠️ Откуда данные (есть ошибки)" if ans.data_errors() else "📊 Откуда данные"
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data=f"src:{sid}")]])
+        parts = split_message(text)
+        for i, part in enumerate(parts):
+            await self.bot.send_message(chat_id, part, disable_web_page_preview=True,
+                                        reply_markup=kb if i == len(parts) - 1 else None)
         for a in ans.actions:
             a.chat_id = chat_id
             kb = InlineKeyboardMarkup(inline_keyboard=[[
@@ -215,6 +229,21 @@ class IikoBot:
                 return
             await m.answer(f"🎤 «{text}»")
             await self.answer(m.chat.id, f"(голосовое сообщение, расшифровка) {text}", reply_to=m)
+
+        @dp.callback_query(F.data.startswith("src:"))
+        async def on_sources(c: CallbackQuery) -> None:
+            if c.from_user.id not in self.s.telegram_allowed_users:
+                await c.answer("Нет доступа", show_alert=True)
+                return
+            detail = self._sources.get((c.data or "")[4:])
+            if detail is None:
+                await c.answer("Сведения об этом ответе уже не хранятся (бот перезапускался). Задайте вопрос ещё раз.",
+                               show_alert=True)
+                return
+            await c.answer()
+            if c.message:
+                for part in split_message(detail):
+                    await c.message.reply(part, disable_web_page_preview=True)
 
         @dp.callback_query(F.data.startswith("act:"))
         async def on_action(c: CallbackQuery) -> None:

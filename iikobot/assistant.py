@@ -34,6 +34,57 @@ class Answer:
     links: list[str] = field(default_factory=list)
     actions: list[Any] = field(default_factory=list)   # iiko_api.PendingAction — ждут кнопки «Выполнить»
 
+    def has_sources(self) -> bool:
+        return any(r.name in DATA_TOOLS or (r.ok and r.name == "calculate") for r in self.runs)
+
+    def data_errors(self) -> bool:
+        return any(not r.ok and r.name in DATA_TOOLS for r in self.runs)
+
+    def sources_detail(self, demo: bool = False) -> str:
+        """Подробно: какие отчёты iiko запрошены, за какие даты и по каким ресторанам, что посчитано.
+
+        Формируется кодом по фактически выполненным запросам, не моделью.
+        """
+        out: list[str] = []
+        ok = [r for r in self.runs if r.ok and r.name in DATA_TOOLS]
+        seen: set[str] = set()
+        lines: list[str] = []
+        for r in ok:
+            title = re.sub(r"^iiko\s*(OLAP)?:?\s*", "", r.summary.split(", 20")[0]).strip()
+            title = (title[:1].upper() + title[1:]) if title else r.name
+            parts = [title]
+            if r.info.get("period"):
+                parts.append("за " + _fmt_period(r.info["period"]))
+            if r.info.get("compare"):
+                parts.append("сравнение с " + _fmt_period(r.info["compare"]))
+            if r.info.get("at"):
+                parts.append("на " + str(r.info["at"]))
+            deps = r.info.get("deps")
+            if deps:
+                parts.append("рестораны: " + (", ".join(map(str, deps)) if isinstance(deps, list) else
+                                             ("все доступные" if deps == "все" else str(deps))))
+            key = " | ".join(parts)
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(f"{len(lines) + 1}. " + parts[0] + "".join(f"\n   {x}" for x in parts[1:]))
+        if lines:
+            out.append("📊 Запросы к iiko:\n" + "\n".join(lines))
+        calcs = [c for r in self.runs if r.ok and r.name == "calculate" for c in r.info.get("calcs", [])]
+        if calcs:
+            out.append("🧮 Расчёты по этим цифрам:\n" + "\n".join(
+                f"   {e} = {_fmt_num(v)}" for e, v in dict.fromkeys(calcs)))
+        failed = [r for r in self.runs if not r.ok and r.name in DATA_TOOLS]
+        if failed:
+            out.append("⚠️ Не удалось получить:\n" + "\n".join(f"   {r.name}: {r.summary[:200]}" for r in failed))
+        if not out:
+            out.append("В этом ответе данные из iiko не запрашивались.")
+        if demo:
+            out.append("🧪 Демо-режим: данные выдуманные, не из вашего iiko.")
+        else:
+            out.append("Все цифры ответа взяты из этих отчётов iiko; разницы и проценты посчитаны кодом, а не придуманы.")
+        return "\n\n".join(out)
+
     def sources_footer(self) -> str:
         """Перечень реально выполненных запросов к iiko — формируется кодом, не моделью."""
         ok = [r for r in self.runs if r.ok and r.name in DATA_TOOLS]
@@ -44,6 +95,25 @@ class Answer:
         if failed:
             lines.append("⚠️ Ошибки запросов: " + "; ".join(f"{r.name}: {r.summary[:150]}" for r in failed))
         return "\n".join(lines)
+
+
+def _fmt_date(s: str) -> str:
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", s.strip())
+    return f"{m[3]}.{m[2]}.{m[1]}" if m else s.strip()
+
+
+def _fmt_period(p: Any) -> str:
+    a, sep, b = str(p).partition("—")
+    if not sep:
+        return _fmt_date(a)
+    a, b = _fmt_date(a), _fmt_date(b)
+    return a if a == b else f"{a} – {b}"
+
+
+def _fmt_num(v: Any) -> str:
+    if isinstance(v, float) and not v.is_integer():
+        return f"{v:,.2f}".replace(",", " ").replace(".", ",")
+    return f"{int(v):,}".replace(",", " ") if isinstance(v, (int, float)) else str(v)
 
 
 @dataclass

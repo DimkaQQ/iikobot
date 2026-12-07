@@ -151,3 +151,29 @@ async def test_deleted_items(fake):
     assert not err
     data = json.loads(text)
     assert data["итого_сумма"] == 4500 and data["строки"][0]["waiter"] == "Петров Олег"
+
+
+async def test_calculator_accepts_what_models_write():
+    from iikobot.tools import calculate
+    r = await calculate(None, {"expression": "(291820-334099)/334099*100, (99-118)/118*100"})
+    assert [x["результат"] for x in r["результаты"]] == [-12.6546, -16.1017]
+    assert safe_eval("291 820 − 334 099") == -42279
+    assert round(safe_eval("32,2-29,7"), 4) == 2.5
+    assert safe_eval("round(1326.4)") == 1326
+
+
+def test_sources_detail_lists_periods_restaurants_and_calcs():
+    from iikobot.assistant import Answer
+    from iikobot.tools import ToolRun
+    runs = [ToolRun("sales_summary", {}, True, "iiko OLAP: продажи (SALES), без удалённых заказов, 2026-12-06 — 2026-12-06",
+                    {"period": "2026-12-06 — 2026-12-06", "compare": "2026-12-05 — 2026-12-05", "deps": ["Ресторан А"]}),
+            ToolRun("calculate", {}, False, "Не удалось разобрать"),
+            ToolRun("calculate", {}, True, "calculate", {"calcs": [("(291820-334099)/334099*100", -12.6546)]}),
+            ToolRun("cash_shifts", {}, False, "iiko недоступен")]
+    a = Answer("x", runs)
+    d = a.sources_detail(demo=True)
+    assert "за 06.12.2026" in d and "сравнение с 05.12.2026" in d and "Ресторан А" in d
+    assert "= -12,65" in d and "Не удалось разобрать" not in d   # внутренние ошибки калькулятора не показываем
+    assert "cash_shifts: iiko недоступен" in d and "Демо-режим" in d
+    assert a.has_sources() and a.data_errors()
+    assert not Answer("привет", []).has_sources()

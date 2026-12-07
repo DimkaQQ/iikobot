@@ -341,7 +341,8 @@ class WebApp:
             a.chat_id = key
         return web.json_response({
             "text": ans.text,
-            "sources": ans.sources_footer(),
+            "sources": ans.sources_detail(self.s.demo) if ans.has_sources() else "",
+            "source_errors": ans.data_errors(),
             "links": ans.links,
             "images": [{"src": "data:image/png;base64," + base64.b64encode(a.data).decode(), "caption": a.caption}
                        for a in ans.attachments],

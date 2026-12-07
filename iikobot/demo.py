@@ -61,6 +61,11 @@ GOODS = [  # сырьё на складах: название, ед., цена �
     ("Вино белое 0,75", "шт", 690, "Бар", 24), ("Апероль 0,7", "шт", 1850, "Бар", 3),
 ]
 
+# Цены в демо — в тенге (ориентир: ресторан среднего класса в Алматы / Астане).
+PRICE_K = 5
+MENU = [(n, g, c, price * PRICE_K, cost * PRICE_K, w) for n, g, c, price, cost, w in MENU]
+GOODS = [(n, u, price * PRICE_K, where, norm) for n, u, price, where, norm in GOODS]
+
 
 class DemoIiko:
     """Логика «сервера iiko». handler(httpx.Request) -> httpx.Response; поверх него работает DemoServer."""
@@ -394,7 +399,7 @@ class DemoIiko:
                           f"<departmentName>{dep}</departmentName>"
                         + ("<paymentDetails>" if q.get("withPaymentDetails") == "true" else "<!--")
                         + f"<regularPayedMinutes>{mins}</regularPayedMinutes><regularPaymentSum>"
-                          f"{round(mins / 60 * 300, 2)}</regularPaymentSum><overtimePayedMinutes>0</overtimePayedMinutes>"
+                          f"{round(mins / 60 * 1500, 2)}</regularPaymentSum><overtimePayedMinutes>0</overtimePayedMinutes>"
                           "<overtimePayedSum>0</overtimePayedSum><otherPaymentsSum>0</otherPaymentsSum>"
                         + ("</paymentDetails>" if q.get("withPaymentDetails") == "true" else "-->")
                         + "</attendance>")
@@ -419,13 +424,13 @@ class DemoIiko:
                 total = sum(r["DishDiscountSumInt"] for r in rows)
                 cash = round(sum(r["DishDiscountSumInt"] for r in rows if r["PayTypes"] == "Наличные"), 2)
                 rnd = random.Random(f"shift{dep}{d}")
-                diff = 0 if rnd.random() < 0.85 else round(rnd.choice([-1, 1]) * rnd.uniform(50, 800), 2)
+                diff = 0 if rnd.random() < 0.85 else round(rnd.choice([-1, 1]) * rnd.uniform(250, 4000), 2)
                 n += 1
                 out.append({"id": f"shift-{dep_id}-{d}", "sessionNumber": n, "cashRegNumber": int(dep_id[-1]),
                             "openDate": f"{d}T10:00:00", "closeDate": None if d == self.today else f"{d}T23:40:00",
                             "responsibleUser": emp_cash, "managerId": emp_mng, "payOrders": round(total, 2),
                             "salesCash": cash, "salesCard": round(total - cash, 2), "salesCredit": 0,
-                            "sumWriteoffOrders": 0, "payIn": 5000, "payOut": round(cash * 0.5, 2), "cashDiff": diff,
+                            "sumWriteoffOrders": 0, "payIn": 25000, "payOut": round(cash * 0.5, 2), "cashDiff": diff,
                             "sessionStatus": "OPEN" if d == self.today else
                             ("ACCEPTED" if d < self.today - timedelta(days=2) else "UNACCEPTED")})
                 d += timedelta(days=1)
