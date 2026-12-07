@@ -44,6 +44,7 @@ async def svc(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     s = Settings("", "", "", True, "claude-opus-5-5", "", {1}, ORG, demo=True)
     sv = Services(s)
+    sv.quick.escalate_model = ""        # переспрос старшей модели проверяется отдельно
     yield sv
     await sv.close()
 
@@ -278,6 +279,69 @@ async def test_router_guide_is_cached_and_date_goes_after_it(svc):
     svc.quick.client = fake
     await svc.ask(1, "выручка вчера")
     system = fake.calls[0]["system"]
-    assert system[0]["cache_control"] == {"type": "ephemeral"} and "СПРАВОЧНИК ОТЧЁТОВ" in system[0]["text"]
-    assert date.today().isoformat() not in system[0]["text"]     # иначе кэш сбрасывался бы каждый день
-    assert date.today().isoformat() in system[1]["text"]
+    assert "СПРАВОЧНИК ОТЧЁТОВ" in system[0]["text"] and "СПИСОК НАЗВАНИЙ" in system[1]["text"]
+    assert system[1]["cache_control"] == {"type": "ephemeral"}   # справочник + названия — в кэше
+    assert "Стейк рибай" in system[1]["text"] and "Иванова Анна" in system[1]["text"]
+    for block in system[:2]:
+        assert date.today().isoformat() not in block["text"]     # иначе кэш сбрасывался бы каждый день
+    assert date.today().isoformat() in system[2]["text"]
+    assert fake.calls[0]["output_config"]["effort"] == "medium" and "thinking" not in fake.calls[0]
+
+
+# ---------------------------------------------------------------- голосовые, названия, переспрос, уточнение
+from iikobot.quick import resolve_name  # noqa: E402
+
+
+def test_resolve_name_handles_voice_mistakes():
+    dishes = ["Стейк рибай", "Цезарь с курицей", "Борщ с говядиной", "Лосось на гриле", "Стейк из лосося"]
+    assert resolve_name("ребай", dishes)[0] == "Стейк рибай"            # ошибка распознавания
+    assert resolve_name("цезаря", dishes)[0] == "Цезарь с курицей"      # падеж
+    assert resolve_name("борщ", dishes)[0] == "Борщ с говядиной"
+    best, cands = resolve_name("стейк", dishes)
+    assert best is None and len(cands) == 2                              # два стейка — оставить как сказали
+    assert resolve_name("пицца пепперони", dishes) == (None, [])
+    staff = ["Иванова Анна", "Петров Олег", "Смирнова Мария"]
+    assert resolve_name("аню", staff)[0] is None or resolve_name("аню", staff)[0] == "Иванова Анна"
+    assert resolve_name("анну иванову", staff)[0] == "Иванова Анна"
+    assert resolve_name("олегу", staff)[0] == "Петров Олег"
+
+
+async def test_misheard_dish_is_mapped_to_real_name(svc):
+    y = date.today() - timedelta(days=1)
+    svc.quick.client = Fake(routes=[{"requests": [req("dish", y - timedelta(days=6), y, item="ребай")]}], comments=[""])
+    ans = await svc.ask(1, "(голосовое сообщение, расшифровка) как там ребай продаётся")
+    assert "Стейк рибай" in ans.text and "Выручка:" in ans.text
+
+
+async def test_cheap_model_mistake_is_rechecked_by_stronger_model(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [req("summary", y, y + timedelta(days=5))], "clarify": ""},   # дата в будущем
+                        {"requests": [req("summary", y)], "clarify": ""}], comments=[""])
+    svc.quick.client = fake
+    svc.quick.escalate_model = "claude-opus-5-5"
+    ans = await svc.ask(1, "скока вчера по деньгам")
+    assert ans.kind == "quick" and "💰 Выручка" in ans.text
+    models = [c["model"] for c in fake.calls if "format" in c.get("output_config", {})]
+    assert models == ["claude-haiku-5-5", "claude-opus-5-5"]
+
+
+async def test_good_answer_is_not_rechecked(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [req("summary", y)], "clarify": ""}], comments=[""])
+    svc.quick.client = fake
+    svc.quick.escalate_model = "claude-opus-5-5"
+    await svc.ask(1, "выручка вчера")
+    assert [c["model"] for c in fake.calls if "format" in c.get("output_config", {})] == ["claude-haiku-5-5"]
+
+
+async def test_clarifying_question_then_answer(svc):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [], "clarify": "Какая Анна: Иванова или Смирнова?"},
+                        {"requests": [req("waiter", y, item="Иванова Анна")], "clarify": ""}], comments=[""])
+    svc.quick.client = fake
+    a1 = await svc.ask(1, "как вчера отработала анна")
+    assert "Какая Анна" in a1.text
+    a2 = await svc.ask(1, "иванова")
+    assert "Иванова Анна" in a2.text and "Выручка:" in a2.text
+    second = [c for c in fake.calls if "format" in c.get("output_config", {})][1]
+    assert "как вчера отработала анна" in second["messages"][0]["content"]   # разобран вместе с исходным вопросом

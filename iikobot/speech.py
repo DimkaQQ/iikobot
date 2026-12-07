@@ -28,6 +28,16 @@ class Transcriber:
         self._lock = asyncio.Lock()
         # Подсказка распознавателю: ресторанные слова и названия из iiko узнаются лучше.
         self.prompt = os.getenv("STT_PROMPT", "Выручка, средний чек, официант, допродажи, iiko, фудкост, списания.")
+        self.base_prompt = self.prompt
+
+    def set_vocabulary(self, names: dict[str, list[str]]) -> None:
+        """Добавить к подсказке распознавателя самые частые блюда, группы и имена из iiko.
+        Whisper читает только начало подсказки (~224 токена), поэтому — самые продаваемые и коротко."""
+        words: list[str] = []
+        for key, n in (("блюда", 25), ("сотрудники", 15), ("группы", 10)):
+            words += (names.get(key) or [])[:n]
+        extra = ", ".join(dict.fromkeys(w for w in words if w))
+        self.prompt = (self.base_prompt + " " + extra)[:700].rsplit(",", 1)[0] if extra else self.base_prompt
 
     async def transcribe(self, audio: bytes, filename: str = "voice.ogg") -> str:
         if not audio:

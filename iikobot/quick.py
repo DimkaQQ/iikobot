@@ -180,14 +180,25 @@ EXAMPLES: list[tuple[str, list[dict[str, Any]]]] = [
     ("выручка за вчера и нарисуй график по часам", [{"intent": "other", "date_from": "2026-03-18",
                                                      "date_to": "2026-03-18"}]),
     ("что сделать, чтобы поднять средний чек?", [{"intent": "other", "date_from": "2026-03-18", "date_to": "2026-03-18"}]),
+    # голосовые: без знаков, с ошибками распознавания и разговорными словами
+    ("э слушай а скока мы вчера сделали по деньгам ну и по чекам", [
+        {"intent": "summary", "date_from": "2026-03-17", "date_to": "2026-03-17"}]),
+    ("как там ребай продаётся последние три дня", [{"intent": "dish", "date_from": "2026-03-15",
+                                                    "date_to": "2026-03-17", "item": "Стейк рибай"}]),
+    ("а чё по кэшу вчера", [{"intent": "paytypes", "date_from": "2026-03-17", "date_to": "2026-03-17"}]),
+    ("покажи аню за неделю и кто удалял блюда", [
+        {"intent": "waiter", "date_from": "2026-03-11", "date_to": "2026-03-17", "item": "Иванова Анна"},
+        {"intent": "deleted", "date_from": "2026-03-11", "date_to": "2026-03-17"}]),
 ]
+# В примерах список названий такой (у вас — свой, он ниже в «СПИСОК НАЗВАНИЙ»)
+EXAMPLES_NAMES = "блюда: Стейк рибай, Цезарь с курицей, Борщ; сотрудники: Иванова Анна, Петров Олег"
 
 
-def _example_json(reqs: list[dict[str, Any]]) -> str:
+def _example_json(reqs: list[dict[str, Any]], clarify: str = "") -> str:
     full = [{"intent": r["intent"], "date_from": r["date_from"], "date_to": r["date_to"], "scope": r.get("scope", "my"),
              "restaurants": r.get("restaurants", []), "compare_from": r.get("compare_from", ""),
              "compare_to": r.get("compare_to", ""), "item": r.get("item", "")} for r in reqs]
-    return json.dumps({"requests": full}, ensure_ascii=False)
+    return json.dumps({"requests": full, "clarify": clarify}, ensure_ascii=False)
 
 
 def router_guide() -> str:
@@ -203,6 +214,18 @@ def router_guide() -> str:
              "4. Если хотя бы один вопрос не подходит ни под один отчёт — верни ровно один элемент с intent other. "
              "Если сомневаешься между отчётом и other — other.",
              "5. Не больше 4 элементов, одинаковые не повторяй.", "",
+             "ГОЛОСОВЫЕ И ОПЕЧАТКИ",
+             "Текст часто — расшифровка голосового: без знаков препинания, с ошибками распознавания, словами-паразитами, "
+             "разговорными формами («скока», «чё», «по деньгам», «касса» вместо «выручка»), числами словами "
+             "(«за последние три дня»), транслитом («кэш» — наличные, «фудкост», «эбиси» — ABC). Понимай смысл, а не "
+             "буквы. Названия блюд, имена и рестораны сверяй со СПИСКОМ НАЗВАНИЙ ниже и подбирай ближайшее по звучанию "
+             "(«ребай» → «Стейк рибай», «цезарь» → «Цезарь с курицей», «аню» → «Иванова Анна»). В item пиши название "
+             "ТОЧНО как в списке; если в списке похожего нет — как в вопросе.", "",
+             "УТОЧНЕНИЕ",
+             "clarify — короткий вопрос пользователю, только если без него нельзя выбрать отчёт: например, в списке две "
+             "Анны, а фамилию не назвали, или непонятно, про что спрашивают вообще. Тогда requests — пустой список. "
+             "Период, ресторан и сравнение не уточняй — бери по умолчанию: пользователь увидит, как ты понял, и поправит. "
+             "Обычно clarify — пустая строка.", "",
              "СПРАВОЧНИК ОТЧЁТОВ (intent — что он собирает; примеры фраз; не путать)"]
     for k, g in GUIDE.items():
         lines.append(f"- {k}: {g['что']}")
@@ -231,9 +254,11 @@ def router_guide() -> str:
               "", "ITEM",
               "Для dish — название блюда, для waiter — имя сотрудника, как в вопросе (можно в падеже: «Анну», «цезаря»). "
               "Для остальных — пустая строка.",
-              "", f"ПРИМЕРЫ (в примерах сегодня {EXAMPLES_TODAY.isoformat()}, среда)"]
+              "", f"ПРИМЕРЫ (в примерах сегодня {EXAMPLES_TODAY.isoformat()}, среда; {EXAMPLES_NAMES})"]
     for q, reqs in EXAMPLES:
         lines.append(f"«{q}» → {_example_json(reqs)}")
+    lines.append('Пример уточнения: «как работает Анна» при двух Аннах в списке → '
+                 '{"requests": [], "clarify": "Какая Анна: Иванова или Смирнова?"}')
     return "\n".join(lines)
 
 
@@ -259,8 +284,8 @@ _REQUEST = {
 }
 ROUTER_SCHEMA = {
     "type": "object",
-    "properties": {"requests": {"type": "array", "items": _REQUEST}},
-    "required": ["requests"],
+    "properties": {"requests": {"type": "array", "items": _REQUEST}, "clarify": {"type": "string"}},
+    "required": ["requests", "clarify"],
     "additionalProperties": False,
 }
 MAX_PARTS = 4
@@ -288,6 +313,12 @@ class Route:
         if self.cmp:
             s += f", сравнение с {self.cmp[0]}—{self.cmp[1]}"
         return s + (f", «{self.item}»" if self.item else "")
+
+
+@dataclass
+class Clarify:
+    """Маршрутизатор не может выбрать отчёт без уточнения — вопрос пользователю."""
+    question: str
 
 
 @dataclass
@@ -382,6 +413,32 @@ def name_matches(query: str, name: str) -> bool:
     return all(any(w.startswith(stem(t)) or (len(w) >= 3 and t.startswith(stem(w))) for w in words) for t in toks)
 
 
+def resolve_name(query: str, names: list[str]) -> tuple[str | None, list[str]]:
+    """Ближайшее настоящее название: точное → по началам слов → похожее по звучанию (ошибки распознавания).
+    Возвращает (единственное подходящее или None, все кандидаты)."""
+    import difflib
+    if not names or not query.strip():
+        return None, []
+    nq = _norm(query)
+    exact = [n for n in names if _norm(n) == nq]
+    if exact:
+        return exact[0], exact
+    cands = [n for n in names if name_matches(query, n)]
+    if not cands:
+        toks = [t for t in nq.split() if len(t) >= 3]
+
+        def score(n: str) -> float:
+            words = _norm(n).split()
+            if not toks or not words:
+                return 0.0
+            return min(max(difflib.SequenceMatcher(None, t, w).ratio() for w in words) for t in toks)
+
+        scored = sorted(((score(n), n) for n in names), reverse=True)
+        best = scored[0][0] if scored else 0
+        cands = [n for sc, n in scored if sc >= 0.75 and sc >= best - 0.05]
+    return (cands[0] if len(cands) == 1 else None), cands
+
+
 def find_rows(rows: list[dict], key: str, query: str) -> list[dict]:
     exact = [r for r in rows if _norm(r.get(key, "")) == _norm(query)]
     return exact or [r for r in rows if name_matches(query, r.get(key, ""))]
@@ -439,47 +496,129 @@ class QuickAnswers:
         self.enabled = os.getenv("QUICK_ANSWERS", "true").lower() not in ("0", "false", "no")
         self.comments = os.getenv("QUICK_COMMENTS", "true").lower() not in ("0", "false", "no")
         self._cache: dict[tuple, tuple[float, QuickResult, Any]] = {}
+        # глубина размышлений маршрутизатора: с размышлением Haiku понимает сложные и голосовые вопросы заметно лучше
+        self.router_effort = os.getenv("ROUTER_EFFORT", "medium")
+        # если дешёвая модель ответила с ошибкой (непонятная дата, нет такого блюда/ресторана) — переспросить эту
+        self.escalate_model = os.getenv("ROUTER_ESCALATE_MODEL", os.getenv("CLAUDE_MODEL", "claude-opus-5-5"))
+        self.names: dict[str, list[str]] = {}
+        self._names_at = 0.0
+
+    # ---------- настоящие названия: блюда, группы, сотрудники (для понимания голосовых и опечаток)
+    async def vocabulary(self, force: bool = False) -> dict[str, list[str]]:
+        """Названия из продаж за 60 дней (из своей базы, если она есть), обновляются раз в 6 часов."""
+        if not force and self.names and time.monotonic() - self._names_at < 6 * 3600:
+            return self.names
+        if self.iiko is None:
+            return self.names
+        today = date.today()
+        deps = list(self.org.allowed_departments or self.org.chain_departments
+                    or ([self.org.restaurant] if self.org.restaurant else []))
+        args = {"date_from": (today - timedelta(days=60)).isoformat(), "date_to": today.isoformat(),
+                "sort_by": "revenue", "limit": 400, **({"departments": deps} if deps else {})}
+        names: dict[str, list[str]] = {}
+        ctx = ToolContext(iiko=self.iiko, org=self.org, store=ResultStore())
+        for key, by in (("блюда", "dish"), ("группы", "dish_group"), ("сотрудники", "waiter")):
+            try:
+                d = await call_tool(ctx, "sales_breakdown", {**args, "group_by": by})
+                names[key] = [str(x[by]) for x in d.get("строки") or [] if x.get(by)]
+            except Exception as e:
+                log.info("названия «%s» не получены: %s", key, e)
+        if any(names.values()):
+            self.names, self._names_at = names, time.monotonic()
+        return self.names
+
+    def _names_block(self) -> str:
+        if not any(self.names.values()):
+            return "СПИСОК НАЗВАНИЙ: пока не загружен."
+        parts = ["СПИСОК НАЗВАНИЙ (как в iiko; сверяй с ним блюда, группы и имена из вопроса)"]
+        for key, vals in self.names.items():
+            if vals:
+                parts.append(f"{key}: " + "; ".join(vals))
+        return "\n".join(parts)
 
     def _thinking(self) -> dict:
         """Haiku можно без размышлений (дешевле). Opus 5.5 и Sonnet 5.5 так не умеют — им только низкая глубина."""
         return {"thinking": {"type": "disabled"}} if self.model.startswith("claude-haiku") else {}
 
     # ---------- понимание вопроса
-    async def route(self, question: str, prev: Any, today: date) -> tuple[list[Route] | None, float]:
-        """Вопрос → список отчётов (1–4) или None, если вопрос для полного ассистента."""
+    async def route(self, question: str, prev: Any, today: date) -> tuple[list[Route] | Clarify | None, float]:
+        """Вопрос → список отчётов (1–4), Clarify (нужно уточнение) или None (вопрос для полного ассистента).
+        Если дешёвая модель ошиблась (дата, ресторан, название не сходятся), вопрос разбирает ROUTER_ESCALATE_MODEL."""
         q = re.sub(r"\(голосовое сообщение, расшифровка\)\s*", "", question).strip()
         prev_list = prev if isinstance(prev, list) else ([prev] if prev else [])
         prev_txt = ("Прошлый отчёт в этом разговоре: " + "; ".join(r.describe() for r in prev_list) + ".") if prev_list else ""
+        try:
+            await self.vocabulary()
+        except Exception as e:
+            log.info("словарь названий не обновлён: %s", e)
         context = ROUTER_CONTEXT.format(
             today=today.isoformat(), weekday=WEEKDAYS[today.weekday()], restaurant=self.org.restaurant or "—",
             chain=", ".join(self.org.chain_departments) or "—",
             deps=", ".join(self.org.allowed_departments or self.org.chain_departments) or "—", prev=prev_txt)
-        # справочник не меняется — кэшируется (чтение из кэша в 10 раз дешевле); дата и рестораны — после него
-        system = [{"type": "text", "text": ROUTER_GUIDE, "cache_control": {"type": "ephemeral"}},
+        # справочник и названия меняются редко — кэшируются (чтение из кэша в 10 раз дешевле); дата — после них
+        system = [{"type": "text", "text": ROUTER_GUIDE},
+                  {"type": "text", "text": self._names_block(), "cache_control": {"type": "ephemeral"}},
                   {"type": "text", "text": context}]
+        result, problem, cost = await self._ask_router(self.model, system, q, today)
+        if problem and self.escalate_model and self.escalate_model != self.model:
+            log.info("маршрутизатор %s: %s — переспрашиваю %s", self.model, problem, self.escalate_model)
+            try:
+                result2, problem2, cost2 = await self._ask_router(self.escalate_model, system, q, today)
+                cost += cost2
+                if not problem2:
+                    result = result2
+            except Exception as e:
+                log.warning("старшая модель не ответила: %s", e)
+        return result, cost
+
+    async def _ask_router(self, model: str, system: list, q: str, today: date) -> tuple[Any, str, float]:
+        """(результат, проблема, цена). Проблема — признак, что модель ошиблась и стоит переспросить старшую."""
         resp = await self.client.messages.create(
-            model=self.model, max_tokens=800, system=system,
-            messages=[{"role": "user", "content": q[:3000]}],
-            **self._thinking(),
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ROUTER_SCHEMA}},
+            model=model, max_tokens=4000, system=system,
+            messages=[{"role": "user", "content": q[:4000]}],
+            output_config={"effort": self.router_effort, "format": {"type": "json_schema", "schema": ROUTER_SCHEMA}},
         )
-        cost = cost_usd(getattr(resp, "model", self.model) or self.model, getattr(resp, "usage", None))
+        cost = cost_usd(getattr(resp, "model", model) or model, getattr(resp, "usage", None))
+        if getattr(resp, "stop_reason", "") in ("refusal", "max_tokens"):
+            return None, f"stop_reason={resp.stop_reason}", cost
         text = next((b.text for b in resp.content if getattr(b, "type", "") == "text"), "")
         try:
             data = json.loads(text)
         except ValueError:
-            return None, cost
+            return None, "ответ не JSON", cost
+        if isinstance(data, dict) and str(data.get("clarify") or "").strip() and not data.get("requests"):
+            return Clarify(str(data["clarify"]).strip()[:300]), "", cost
         reqs = data.get("requests") if isinstance(data, dict) and "requests" in data else [data]
         if not isinstance(reqs, list) or not reqs:
-            return None, cost
+            return None, "пустой ответ", cost
+        if any(isinstance(r, dict) and r.get("intent") == "other" for r in reqs):
+            return None, "", cost          # хоть одну часть не собрать готовым отчётом — отвечает ассистент
         routes: list[Route] = []
+        problems = []
         for r in reqs[:MAX_PARTS]:
-            route = self._one(r, today)
+            route, problem = self._check(r, today)
             if route is None:
-                return None, cost          # хоть одну часть не собрать готовым отчётом — отвечает ассистент
+                return None, problem, cost
+            if problem:
+                problems.append(problem)      # отчёт собрать можно, но старшая модель может понять точнее
             if route.key() not in {x.key() for x in routes}:
                 routes.append(route)
-        return routes, cost
+        return routes, "; ".join(problems), cost
+
+    def _check(self, r: Any, today: date) -> tuple[Route | None, str]:
+        """Разбор одного отчёта с проверкой: даты, рестораны, и что блюдо/сотрудник есть в iiko."""
+        route = self._one(r, today)
+        if route is None:
+            return None, f"не разобрать: {json.dumps(r, ensure_ascii=False)[:200]}"
+        if route.intent in ("dish", "waiter"):
+            names = self.names.get("блюда" if route.intent == "dish" else "сотрудники") or []
+            if names:
+                best, cands = resolve_name(route.item, names)
+                if best:
+                    route.item = best
+                elif not cands:
+                    return route, f"нет «{route.item}» среди названий"   # старшая модель может узнать по звучанию
+        return route, ""
 
     def _one(self, r: Any, today: date) -> Route | None:
         try:

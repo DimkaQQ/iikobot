@@ -16,7 +16,7 @@ from .assistant import Answer, Assistant, Conversation
 from .config import Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, result_tables
-from .quick import QuickAnswers, Route
+from .quick import Clarify, QuickAnswers, Route
 from .speech import Transcriber
 from .usage import UsageLog
 
@@ -40,6 +40,7 @@ class Plan:
     notice: str = ""                                      # вместо выполнения — сообщение (например, лимит)
     created: float = field(default_factory=time.monotonic)
     message_id: int | None = None                         # сообщение с кнопками (Telegram)
+    clarify: bool = False                                 # бот задал уточняющий вопрос (notice), ждёт ответа
 
 
 @dataclass
@@ -85,8 +86,21 @@ class Services:
 
     def start_background(self) -> None:
         """Фоновые задачи: загрузка истории в базу и её ночное обновление."""
-        if self.history_sync is not None and not self._tasks:
+        if self._tasks:
+            return
+        if self.history_sync is not None:
             self._tasks.append(asyncio.create_task(self.history_sync.run_forever()))
+        self._tasks.append(asyncio.create_task(self._vocabulary_loop()))
+
+    async def _vocabulary_loop(self) -> None:
+        """Названия блюд и сотрудников — маршрутизатору и распознаванию речи; обновляются каждые 6 часов."""
+        while True:
+            try:
+                names = await self.quick.vocabulary(force=True)
+                self.stt.set_vocabulary(names)
+            except Exception as e:
+                log.info("словарь названий: %s", e)
+            await asyncio.sleep(6 * 3600)
 
     def history_status(self) -> str:
         if self.history is None:
@@ -112,7 +126,7 @@ class Services:
             user = str(key).split(":")[1] if str(key).startswith("web:") else key
         return str(user)
 
-    async def _route(self, question: str, prev: Any) -> tuple[list[Route] | None, float]:
+    async def _route(self, question: str, prev: Any) -> tuple[Any, float]:
         if not self.quick.enabled:
             return None, 0.0
         try:
@@ -124,7 +138,16 @@ class Services:
     async def prepare(self, key: Any, question: str, user: Any = None) -> Plan:
         """Понять вопрос (дёшево), но ещё ничего не считать: готовые отчёты или вопрос ИИ-ассистенту."""
         conv = self.conversation(key)
+        if conv.clarify_for:                 # это ответ на уточняющий вопрос бота — разбираем вместе с исходным
+            question = f"{conv.clarify_for}\nУточнение пользователя: {question}"
+            conv.clarify_for = ""
         routes, cost = await self._route(question, conv.last_route)
+        if isinstance(routes, Clarify):
+            conv.clarify_for = question
+            plan = Plan(secrets.token_hex(5), key, self._user(key, user), question, [], "", cost,
+                        notice="🤔 " + routes.question, clarify=True)
+            self.usage.record(plan.user, "quick", cost, self.quick.model, question)
+            return plan
         plan = Plan(secrets.token_hex(5), key, self._user(key, user), question, routes or [],
                     "" if routes else question, cost)
         self._check_limit(plan)
@@ -134,6 +157,8 @@ class Services:
     async def extend(self, plan: Plan, question: str) -> Plan:
         """«➕ Добавить»: дописать к плану ещё вопрос. Готовые отчёты складываются, остальное — ассистенту."""
         routes, cost = (None, 0.0) if plan.smart_q else await self._route(question, plan.routes or None)
+        if isinstance(routes, Clarify):
+            routes = None
         new = Plan(secrets.token_hex(5), plan.key, plan.user, f"{plan.question}\n{question}",
                    list(plan.routes), plan.smart_q, plan.cost + cost)
         if routes:
@@ -190,8 +215,9 @@ class Services:
             self.usage.record(plan.user, "smart", ans.cost, self.assistant.model, plan.smart_q)
             out.append(ans)
         elif not plan.routes:
-            self.usage.record(plan.user, "quick", extra, self.quick.model, plan.question)
-            out.append(Answer(plan.notice or LIMIT_TEXT, [], kind="quick", cost=extra))
+            if not plan.clarify:             # за уточнение уже записано в prepare
+                self.usage.record(plan.user, "quick", extra, self.quick.model, plan.question)
+            out.append(Answer(plan.notice or LIMIT_TEXT, [], kind="quick", cost=0.0 if plan.clarify else extra))
         return out
 
     async def ask(self, key: Any, question: str, user: Any = None) -> Answer:
