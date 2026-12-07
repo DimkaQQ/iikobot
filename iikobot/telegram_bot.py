@@ -157,7 +157,9 @@ class IikoBot:
             old = self._pending.pop(chat_id, None)
             if old:                                      # новый вопрос вместо неподтверждённого
                 await self._close_buttons(chat_id, old, "↪️ Заменено новым вопросом")
-                self.svc.plans.pop(old, None)
+                old_plan = self.svc.plans.get(old)
+                if old_plan is not None:
+                    self.svc.replaced(old_plan, question)
             plan = await self.svc.prepare(chat_id, question)
         if not self.confirm:
             await self.run_plan(chat_id, plan)
@@ -302,6 +304,21 @@ class IikoBot:
                 await m.answer("Расходы видит только администратор (ADMIN_USERS).")
                 return
             await m.answer("💸 Расходы на ИИ\n\n" + self.svc.usage.summary() + "\n\n" + self.svc.history_status())
+
+        @dp.message(Command("misunderstood"))
+        async def on_misunderstood(m: Message) -> None:
+            if not self.allowed(m):
+                return
+            admins = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
+            if admins and m.from_user and m.from_user.id not in admins:
+                await m.answer("Журнал видит только администратор (ADMIN_USERS).")
+                return
+            for part in split_message(self.svc.feedback.summary()):
+                await m.answer(part)
+            path = self.svc.feedback.path
+            if path.exists() and path.stat().st_size:
+                await self.send_document(m.chat.id, path.read_bytes(), "router_feedback.jsonl",
+                                         "Полный журнал — пришлите его разработчику, чтобы дописать справочник.")
 
         @dp.message(Command("departments"))
         async def on_departments(m: Message) -> None:
@@ -456,6 +473,7 @@ class IikoBot:
             BotCommand(command="departments", description="Подразделения в iiko"),
             BotCommand(command="help", description="Что я умею"),
             BotCommand(command="usage", description="Расходы на ИИ"),
+            BotCommand(command="misunderstood", description="Что бот понял не так"),
         ])
         self.svc.start_background()
         daily = asyncio.create_task(self.daily_report_loop())

@@ -3,6 +3,7 @@
     python -m iikobot.router_eval                                   # Haiku, как в боте
     python -m iikobot.router_eval --models claude-haiku-5-5,claude-opus-5-5
     python -m iikobot.router_eval --escalate                         # с переспросом старшей модели, как в боте
+    python -m iikobot.router_eval --effort low,medium                # сравнить глубину размышления
     docker compose exec iikobot python -m iikobot.router_eval --models claude-haiku-5-5,claude-opus-5-5
 
 Тратит настоящие деньги: прогон Haiku ≈ $0,05–0,1, Opus ≈ $0,5–1. Нужен ANTHROPIC_API_KEY.
@@ -96,9 +97,11 @@ def demo_org() -> OrgConfig:
                      allowed_departments=["Ресторан А", "Ресторан Б"], upsell_groups=["Десерты"], currency="₸")
 
 
-async def run(model: str, escalate: bool, limit: int | None) -> tuple[int, int, float, list[str]]:
+async def run(model: str, escalate: bool, limit: int | None, effort: str | None = None) -> tuple[int, int, float, list[str]]:
     import anthropic
     qa = QuickAnswers(anthropic.AsyncAnthropic(), None, demo_org(), model=model)
+    if effort:
+        qa.router_effort = effort
     qa.escalate_model = qa.escalate_model if escalate else ""
     qa.names = {"блюда": [m[0] for m in MENU], "группы": sorted({m[1] for m in MENU}),
                 "сотрудники": [w for k in ("Ресторан А", "Ресторан Б") for w in WAITERS[k]]}
@@ -142,14 +145,17 @@ async def main() -> None:
     ap.add_argument("--models", default=os.getenv("CLAUDE_FAST_MODEL", "claude-haiku-5-5"))
     ap.add_argument("--escalate", action="store_true", help="с переспросом старшей модели, как в боте")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--effort", default="", help="глубина размышления через запятую, например low,medium")
     a = ap.parse_args()
-    for model in [m.strip() for m in a.models.split(",") if m.strip()]:
-        ok, n, cost, fails = await run(model, a.escalate, a.limit)
-        print(f"\n{model}{' + переспрос' if a.escalate else ''}: верно {ok} из {n} ({ok / n * 100:.0f}%), "
+    efforts = [e.strip() for e in a.effort.split(",") if e.strip()] or [None]
+    runs = [(m.strip(), e) for m in a.models.split(",") if m.strip() for e in efforts]
+    for model, effort in runs:
+        ok, n, cost, fails = await run(model, a.escalate, a.limit, effort)
+        label = model + (f" effort={effort}" if effort else "")
+        print(f"\n{label}{' + переспрос' if a.escalate else ''}: верно {ok} из {n} ({ok / n * 100:.0f}%), "
               f"≈${cost:.4f} всего, ≈${cost / n:.5f} за вопрос")
         for f in fails:
             print("  ✗", f)
-
 
 if __name__ == "__main__":
     asyncio.run(main())

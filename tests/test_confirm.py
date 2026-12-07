@@ -120,3 +120,32 @@ async def test_confirm_can_be_turned_off(bot):
     bot.svc.quick.client = Fake(routes=[{"requests": [req("summary", y)]}], comments=[""])
     await bot.propose(1, "выручка за вчера")
     assert "💰 Выручка" in bot.bot.sent[-1].text
+
+
+async def test_misunderstood_questions_are_logged(bot):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [req("summary", y)]}, {"requests": [req("dishes", y)]},
+                        {"requests": [req("hours", y)]}])
+    bot.svc.quick.client = bot.svc.assistant.client = fake
+    await bot.propose(1, "сколько вчера по кухне")
+    await bot.propose(1, "нет, по группам блюд вчера")             # переписал — значит, понято не так
+    pid = buttons(bot.bot.sent[-1])[0].split(":")[1]
+    await bot.plan_choice(1, pid, "no")                           # отменил
+    rows = bot.svc.feedback.rows()
+    assert [r["kind"] for r in rows] == ["replaced", "cancel"]
+    assert rows[0]["question"] == "сколько вчера по кухне" and rows[0]["then"] == "нет, по группам блюд вчера"
+    assert "Выручка" in rows[0]["understood"][0]
+    text = bot.svc.feedback.summary()
+    assert "переписал" in text and "отменил" in text and "«сколько вчера по кухне»" in text
+
+
+async def test_clarify_is_logged_with_answer(bot):
+    y = date.today() - timedelta(days=1)
+    fake = Fake(routes=[{"requests": [], "clarify": "Какая Анна?"},
+                        {"requests": [req("waiter", y, item="Иванова Анна")], "clarify": ""}], comments=[""])
+    bot.svc.quick.client = bot.svc.assistant.client = fake
+    await bot.propose(1, "как анна")
+    assert "Какая Анна" in bot.bot.sent[-1].text
+    await bot.propose(1, "иванова")
+    r = bot.svc.feedback.rows()[-1]
+    assert r["kind"] == "clarify" and r["question"] == "как анна" and r["then"] == "иванова"

@@ -18,6 +18,7 @@ from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, result_tables
 from .quick import Clarify, QuickAnswers, Route
 from .speech import Transcriber
+from .feedback import FeedbackLog
 from .usage import UsageLog
 
 log = logging.getLogger("iikobot")
@@ -60,6 +61,7 @@ class Services:
         self.stt = Transcriber()
         self.quick = QuickAnswers(self.assistant.client, self.iiko, s.org)
         self.usage = UsageLog()
+        self.feedback = FeedbackLog()
         # одинаковые запросы к iiko в течение минуты берутся из памяти (0 — выключить)
         self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
         self.history, self.history_sync = self._history()
@@ -139,11 +141,12 @@ class Services:
         """Понять вопрос (дёшево), но ещё ничего не считать: готовые отчёты или вопрос ИИ-ассистенту."""
         conv = self.conversation(key)
         if conv.clarify_for:                 # это ответ на уточняющий вопрос бота — разбираем вместе с исходным
+            self.feedback.record("clarify", self._user(key, user), conv.clarify_for, [conv.clarify_q], question)
             question = f"{conv.clarify_for}\nУточнение пользователя: {question}"
-            conv.clarify_for = ""
+            conv.clarify_for = conv.clarify_q = ""
         routes, cost = await self._route(question, conv.last_route)
         if isinstance(routes, Clarify):
-            conv.clarify_for = question
+            conv.clarify_for, conv.clarify_q = question, "переспросил: " + routes.question
             plan = Plan(secrets.token_hex(5), key, self._user(key, user), question, [], "", cost,
                         notice="🤔 " + routes.question, clarify=True)
             self.usage.record(plan.user, "quick", cost, self.quick.model, question)
@@ -192,7 +195,18 @@ class Services:
             text += "\n\n⚠️ Сложную часть сделать не получится: лимит сложных вопросов на сегодня исчерпан."
         return text + "\n\nСделать?"
 
+    def understood(self, plan: Plan) -> list[str]:
+        out = [self.quick.describe(r, date.today()) for r in plan.routes]
+        return out + ([f"ИИ-ассистенту: {plan.smart_q[:200]}"] if plan.smart_q else [])
+
+    def replaced(self, plan: Plan, new_question: str) -> None:
+        """Человек не подтвердил, а написал заново — вероятно, бот понял не так."""
+        self.plans.pop(plan.id, None)
+        self.feedback.record("replaced", plan.user, plan.question, self.understood(plan), new_question)
+        self.usage.record(plan.user, "quick", plan.cost, self.quick.model, "(заменено) " + plan.question)
+
     def cancel(self, plan: Plan) -> None:
+        self.feedback.record("cancel", plan.user, plan.question, self.understood(plan))
         self.plans.pop(plan.id, None)
         self.usage.record(plan.user, "quick", plan.cost, self.quick.model, "(отменено) " + plan.question)
 

@@ -128,6 +128,7 @@ class Conversation:
     notes: list[str] = field(default_factory=list)  # что произошло между вопросами (подтверждённые действия)
     last_route: Any = None   # последний готовый отчёт (список quick.Route) — для уточнений «а за неделю?»
     clarify_for: str = ""    # вопрос, на который бот задал уточнение — следующий ответ разбирается вместе с ним
+    clarify_q: str = ""      # что бот переспросил
 
     def reset(self) -> None:
         self.messages.clear()
