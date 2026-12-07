@@ -1167,12 +1167,39 @@ async def call_tool(ctx: ToolContext, name: str, args: dict) -> dict:
     fn = _HANDLERS.get(name)
     if fn is None:
         raise ToolInputError(f"Неизвестный инструмент {name}")
-    data = await fn(ctx, dict(args or {}))
+    try:
+        data = await fn(ctx, dict(args or {}))
+    except Exception as e:
+        ctx.runs.append(ToolRun(name, args, False, str(e)))
+        raise
     full = data.pop(FULL_KEY, None) or {}
     data.update(full)  # полные таблицы вместо обрезанных
     data["result_id"] = ctx.store.add(dict(data))
-    ctx.runs.append(ToolRun(name, args, True, data.get("source", name)))
+    summary, info = _run_info(name, data)
+    ctx.runs.append(ToolRun(name, args, True, summary, info))
     return data
+
+
+def _run_info(name: str, data: Any) -> tuple[str, dict[str, Any]]:
+    """Краткое описание запроса и его параметры (период, сравнение, рестораны) — для «Откуда данные»."""
+    summary = data.get("source", name) if isinstance(data, dict) else name
+    info: dict[str, Any] = {}
+    if isinstance(data, dict):
+        if "период" in data:
+            summary += f", {data['период']}"
+            info["period"] = data["период"]
+        prev = data.get("предыдущий_период")
+        compare = prev.get("период") if isinstance(prev, dict) else data.get("сравнение_с")
+        if compare:
+            info["compare"] = compare
+        if data.get("подразделения"):
+            info["deps"] = data["подразделения"]
+        if data.get("на_момент"):
+            info["at"] = data["на_момент"]
+        if name == "calculate":
+            calcs = data.get("результаты") or [data]
+            info["calcs"] = [(c["выражение"], c["результат"]) for c in calcs]
+    return summary, info
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
@@ -1196,22 +1223,6 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
     text = json.dumps(data, ensure_ascii=False, default=str)
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + ' …[ОБРЕЗАНО: полные данные доступны для выгрузки по result_id; уточни фильтр или уменьши limit]'
-    summary = data.get("source", name) if isinstance(data, dict) else name
-    info: dict[str, Any] = {}
-    if isinstance(data, dict):
-        if "период" in data:
-            summary += f", {data['период']}"
-            info["period"] = data["период"]
-        prev = data.get("предыдущий_период")
-        compare = prev.get("период") if isinstance(prev, dict) else data.get("сравнение_с")
-        if compare:
-            info["compare"] = compare
-        if data.get("подразделения"):
-            info["deps"] = data["подразделения"]
-        if data.get("на_момент"):
-            info["at"] = data["на_момент"]
-        if name == "calculate":
-            calcs = data.get("результаты") or [data]
-            info["calcs"] = [(c["выражение"], c["результат"]) for c in calcs]
+    summary, info = _run_info(name, data)
     ctx.runs.append(ToolRun(name, args, True, summary, info))
     return text, False

@@ -91,7 +91,9 @@ class IikoBot:
         return bool(m.from_user and m.from_user.id in self.s.telegram_allowed_users)
 
     # ------------------------------------------------------------ ответ
-    async def answer(self, chat_id: int, question: str, reply_to: Message | None = None) -> None:
+    async def answer(self, chat_id: int, question: str, reply_to: Message | None = None,
+                     report: str | None = None) -> None:
+        """Вопрос → ответ. report=day/week/month — готовый отчёт руководителю без вопроса ИИ."""
         lock = self.svc.lock(chat_id)
         if lock.locked() and reply_to:
             await reply_to.answer("Ещё отвечаю на предыдущий вопрос, подождите.")
@@ -104,7 +106,10 @@ class IikoBot:
 
             t = asyncio.create_task(typing())
             try:
-                ans = await self.svc.ask(chat_id, question)
+                if report:
+                    ans = await self.svc.report(chat_id, report)
+                else:
+                    ans = await self.svc.ask(chat_id, question)
             finally:
                 t.cancel()
             await self.send(chat_id, ans)
@@ -190,7 +195,17 @@ class IikoBot:
                 return
             cmd = (m.text or "").split()[0].lstrip("/").split("@")[0]
             self.conversations.pop(m.chat.id, None)  # быстрый отчёт — с чистого листа
-            await self.answer(m.chat.id, QUICK[cmd], reply_to=m)
+            await self.answer(m.chat.id, QUICK[cmd], reply_to=m, report=cmd)
+
+        @dp.message(Command("usage"))
+        async def on_usage(m: Message) -> None:
+            if not self.allowed(m):
+                return
+            admins = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
+            if admins and m.from_user and m.from_user.id not in admins:
+                await m.answer("Расходы видит только администратор (ADMIN_USERS).")
+                return
+            await m.answer("💸 Расходы на ИИ\n\n" + self.svc.usage.summary())
 
         @dp.message(Command("departments"))
         async def on_departments(m: Message) -> None:
@@ -285,7 +300,7 @@ class IikoBot:
         hh, mm = map(int, at.split(":"))
         chats = [int(x) for x in os.getenv("DAILY_REPORT_CHATS", "").replace(" ", "").split(",") if x] \
             or sorted(self.s.telegram_allowed_users)
-        question = os.getenv("DAILY_REPORT_PROMPT", QUICK["day"])
+        custom = os.getenv("DAILY_REPORT_PROMPT", "").strip()   # свой текст — тогда отвечает полный ассистент
         log.info("Ежедневный отчёт в %s (%s) для %s", at, tz, chats)
         while True:
             now = datetime.now(tz)
@@ -297,7 +312,10 @@ class IikoBot:
                 try:
                     self.conversations.pop(chat, None)
                     await self.bot.send_message(chat, "☀️ Утренний отчёт")
-                    await self.answer(chat, question)
+                    if custom:
+                        await self.answer(chat, custom)
+                    else:
+                        await self.answer(chat, "", report="day")
                 except Exception:
                     log.exception("ежедневный отчёт для %s", chat)
 
@@ -323,6 +341,7 @@ class IikoBot:
             BotCommand(command="new", description="Новый разговор"),
             BotCommand(command="departments", description="Подразделения в iiko"),
             BotCommand(command="help", description="Что я умею"),
+            BotCommand(command="usage", description="Расходы на ИИ"),
         ])
         daily = asyncio.create_task(self.daily_report_loop())
         try:

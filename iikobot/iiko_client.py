@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+import time
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from typing import Any
@@ -121,6 +123,11 @@ class IikoClient:
         # Документация iiko: «Запросы должны выполняться последовательно друг за другом».
         self._req_lock = asyncio.Lock()
         self._olap_columns: dict[str, dict[str, Any]] = {}
+        # Кэш OLAP: одинаковый отчёт за одинаковый период не запрашивается у iiko повторно.
+        # Включается снаружи (Services): секунды жизни для периодов с сегодняшним днём; прошедшие дни — 10 минут.
+        self.cache_live_seconds = 0
+        self.cache_past_seconds = 600
+        self._olap_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
     # ---------- авторизация ----------
     async def _auth(self) -> str:
@@ -200,6 +207,24 @@ class IikoClient:
         По рекомендации iiko длинные периоды запрашиваются кусками не длиннее месяца, строки
         с одинаковыми значениями группировки складываются.
         """
+        key = ""
+        if self.cache_live_seconds > 0:
+            key = json.dumps([report_type, group_by, aggregates, str(date_from), str(date_to), filters],
+                             sort_keys=True, ensure_ascii=False, default=str)
+            hit = self._olap_cache.get(key)
+            if hit and hit[0] > time.monotonic():
+                return [dict(r) for r in hit[1]]
+        rows = await self._olap_uncached(report_type, group_by, aggregates, date_from, date_to, filters)
+        if key:
+            ttl = self.cache_live_seconds if date_to >= date.today() else self.cache_past_seconds
+            self._olap_cache[key] = (time.monotonic() + ttl, rows)
+            if len(self._olap_cache) > 1000:
+                now = time.monotonic()
+                self._olap_cache = {k: v for k, v in self._olap_cache.items() if v[0] > now}
+        return [dict(r) for r in rows]
+
+    async def _olap_uncached(self, report_type: str, group_by: list[str], aggregates: list[str],
+                             date_from: date, date_to: date, filters: dict[str, Any] | None) -> list[dict[str, Any]]:
         cols = await self.olap_columns(report_type)
         group_by = [self._alias(f, cols) for f in group_by]
         aggregates = [self._alias(f, cols) for f in aggregates]

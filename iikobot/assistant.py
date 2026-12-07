@@ -14,6 +14,7 @@ from .config import OrgConfig
 from .iiko_client import IikoClient
 from .prompts import SYSTEM_PROMPT
 from .tools import DATA_TOOLS, TOOLS, Attachment, ResultStore, ToolContext, ToolRun, run_tool
+from .usage import cost_usd
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,8 @@ class Answer:
     attachments: list[Attachment] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
     actions: list[Any] = field(default_factory=list)   # iiko_api.PendingAction — ждут кнопки «Выполнить»
+    cost: float = 0.0          # оценка стоимости ответа в долларах
+    kind: str = "smart"        # smart — полный ассистент, quick — готовый отчёт
 
     def has_sources(self) -> bool:
         return any(r.name in DATA_TOOLS or (r.ok and r.name == "calculate") for r in self.runs)
@@ -123,6 +126,7 @@ class Conversation:
     data_fetched: bool = False
     store: ResultStore = field(default_factory=ResultStore)
     notes: list[str] = field(default_factory=list)  # что произошло между вопросами (подтверждённые действия)
+    last_route: Any = None   # последний готовый отчёт (quick.Route) — для уточнений «а за неделю?»
 
     def reset(self) -> None:
         self.messages.clear()
@@ -161,6 +165,7 @@ class Assistant:
         ctx = ToolContext(iiko=self.iiko, org=self.org, store=conv.store, sheets=self.sheets,
                           write_guard=self.write_guard)
 
+        spent = 0.0
         extra: dict[str, Any] = {}
         if self.model.startswith(FALLBACK_MODELS):
             extra = {"betas": BETAS, "fallbacks": "default"}
@@ -176,13 +181,14 @@ class Assistant:
                 cache_control={"type": "ephemeral"},
                 **extra,
             )
+            spent += cost_usd(getattr(resp, "model", None) or self.model, getattr(resp, "usage", None))
             # История только дополняется (без правок) — так требует сохранённое мышление модели.
             conv.messages.append({"role": "assistant", "content": resp.content})
 
             if resp.stop_reason == "refusal":
                 conv.reset()
                 return Answer("Модель отказалась отвечать на этот запрос. Переформулируйте вопрос.", ctx.runs,
-                              ctx.attachments, ctx.links, ctx.new_actions)
+                              ctx.attachments, ctx.links, ctx.new_actions, cost=spent)
             if resp.stop_reason == "pause_turn":
                 continue
             tool_uses = [b for b in resp.content if b.type == "tool_use"]
@@ -191,7 +197,8 @@ class Assistant:
                 if resp.stop_reason == "max_tokens":
                     text += "\n\n(ответ обрезан по длине)"
                 conv.data_fetched |= any(r.ok and r.name in DATA_TOOLS for r in ctx.runs)
-                return Answer(self._guard(text, ctx, conv), ctx.runs, ctx.attachments, ctx.links, ctx.new_actions)
+                return Answer(self._guard(text, ctx, conv), ctx.runs, ctx.attachments, ctx.links, ctx.new_actions,
+                              cost=spent)
 
             results = []
             for tu in tool_uses:
@@ -203,7 +210,8 @@ class Assistant:
 
         conv.reset()
         return Answer("Не удалось получить ответ за разумное число шагов. Уточните вопрос "
-                      "(период, ресторан, показатель).", ctx.runs, ctx.attachments, ctx.links, ctx.new_actions)
+                      "(период, ресторан, показатель).", ctx.runs, ctx.attachments, ctx.links, ctx.new_actions,
+                      cost=spent)
 
     @staticmethod
     def _guard(text: str, ctx: ToolContext, conv: Conversation) -> str:

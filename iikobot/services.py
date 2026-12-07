@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .assistant import Answer, Assistant, Conversation
 from .config import Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, result_tables
+from .quick import QuickAnswers, Route
 from .speech import Transcriber
+from .usage import UsageLog
 
 log = logging.getLogger("iikobot")
 
@@ -33,6 +36,10 @@ class Services:
         self.assistant = Assistant(self.iiko, s.org, model=s.claude_model, sheets=self.sheets,
                                    write_guard=self.writes)
         self.stt = Transcriber()
+        self.quick = QuickAnswers(self.assistant.client, self.iiko, s.org)
+        self.usage = UsageLog()
+        # одинаковые запросы к iiko в течение минуты берутся из памяти (0 — выключить)
+        self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
         self.conversations: dict[Any, Conversation] = {}
         self.locks: dict[Any, asyncio.Lock] = {}
 
@@ -42,14 +49,71 @@ class Services:
     def lock(self, key: Any) -> asyncio.Lock:
         return self.locks.setdefault(key, asyncio.Lock())
 
-    async def ask(self, key: Any, question: str) -> Answer:
+    async def ask(self, key: Any, question: str, user: Any = None) -> Answer:
+        """Вопрос пользователя. Сначала — готовый отчёт (дёшево), если вопрос под него подходит;
+        иначе — полный ИИ-ассистент (дороже, с дневным лимитом AI_DAILY_LIMIT)."""
         conv = self.conversation(key)
+        if user is None:   # web:<id>[:thread] → <id>; в Telegram ключ = id чата
+            user = str(key).split(":")[1] if str(key).startswith("web:") else key
+        user = str(user)
+        route_cost = 0.0
+        if self.quick.enabled:
+            try:
+                route, route_cost = await self.quick.route(question, conv.last_route, date.today())
+            except Exception as e:
+                log.warning("маршрутизатор не ответил, вопрос уйдёт ассистенту: %s", e)
+                route = None
+            if route is not None:
+                return await self._quick_answer(conv, route, user, question, route_cost)
+        left = self.usage.smart_left(user)
+        if left == 0:
+            self.usage.record(user, "quick", route_cost, self.quick.model, question)
+            return Answer("На сегодня лимит сложных вопросов исчерпан. Готовые отчёты работают без ограничений: "
+                          "выручка, блюда, официанты, касса, склад, удаления — спросите, например, "
+                          "«выручка за вчера» или «кто на смене».", [], kind="quick", cost=route_cost)
         try:
-            return await self.assistant.ask(conv, question)
+            ans = await self.assistant.ask(conv, question)
         except Exception as e:
             log.exception("ошибка при ответе")
             conv.reset()
-            return Answer(f"Не получилось ответить: {type(e).__name__}: {e}", [])
+            ans = Answer(f"Не получилось ответить: {type(e).__name__}: {e}", [])
+        conv.last_route = None
+        ans.cost += route_cost
+        self.usage.record(user, "smart", ans.cost, self.assistant.model, question)
+        return ans
+
+    async def _quick_answer(self, conv: Conversation, route: Route, user: str, question: str,
+                            extra_cost: float = 0.0) -> Answer:
+        try:
+            res = await self.quick.answer(route)
+        except Exception as e:
+            log.exception("готовый отчёт не собран")
+            self.usage.record(user, "quick", extra_cost, self.quick.model, question)
+            return Answer(f"iiko не отдал данные: {e}", [], kind="quick", cost=extra_cost)
+        conv.last_route = route
+        # ассистент должен знать, что пользователь уже видел — для вопросов «а почему?»
+        conv.notes[:] = [n for n in conv.notes if not n.startswith("пользователю показан готовый отчёт")][-2:]
+        conv.notes.append("пользователю показан готовый отчёт (цифры из iiko):\n" + res.text[:1500])
+        ans = Answer(res.text, res.runs, res.attachments, kind="quick", cost=res.cost + extra_cost)
+        self.usage.record(user, "quick", ans.cost, self.quick.model, question)
+        return ans
+
+    async def report(self, key: Any, period: str, user: Any = None, today: date | None = None) -> Answer:
+        """Готовый отчёт руководителю: day — вчера, week — прошлая неделя пн–вс, month — с 1-го по вчера."""
+        today = today or date.today()
+        y = today - timedelta(days=1)
+        if period == "week":
+            d2 = today - timedelta(days=today.weekday() + 1)
+            d1 = d2 - timedelta(days=6)
+        elif period == "month":
+            d1, d2 = y.replace(day=1), y
+        else:
+            d1 = d2 = y
+        org = self.s.org
+        deps = list(org.chain_departments) if len(org.chain_departments) > 1 else (
+            [org.restaurant] if org.restaurant else list(org.allowed_departments))
+        return await self._quick_answer(self.conversation(key), Route("report", d1, d2, deps),
+                                        str(user if user is not None else key), f"/{period}")
 
     async def execute_action(self, user_id: int, a: PendingAction, confirm: bool, conv: Conversation) -> ActionResult:
         """Выполняет (или отменяет) подготовленное изменение в iiko. Пишет журнал и заметку в разговор."""
