@@ -5,21 +5,19 @@ import asyncio
 import io
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta  # noqa: F401
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatAction
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, Message)
+                           InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
 
-from .assistant import Answer, Assistant, Conversation
-from .config import Settings, make_iiko_client
-from .iiko_api import WriteGuard, audit
-from .iiko_client import IikoClient
-from .outputs import SheetsExporter
-from .speech import SpeechError, Transcriber
+from .assistant import Answer, Conversation
+from .config import Settings
+from .services import Services
+from .speech import SpeechError
 
 log = logging.getLogger("iikobot")
 
@@ -35,6 +33,7 @@ HELP = (
     "• ABC-анализ меню за месяц в Google Таблицу\n"
     "• Остатки лосося / отрицательные остатки на складах\n\n"
     "Быстрые отчёты: /day — за вчера, /week — прошлая неделя, /month — этот месяц\n"
+    "/app — открыть приложение с дашбордами и отчётами\n"
     "/new — новый разговор, /departments — подразделения из iiko"
 )
 
@@ -62,32 +61,38 @@ def split_message(text: str, limit: int = 4000) -> list[str]:
 
 
 class IikoBot:
-    def __init__(self, s: Settings):
+    def __init__(self, s: Settings, services: Services | None = None):
         self.s = s
-        self.iiko = make_iiko_client(s)
-        self.sheets = SheetsExporter()
-        self.writes = WriteGuard()
-        self.assistant = Assistant(self.iiko, s.org, model=s.claude_model, sheets=self.sheets,
-                                   write_guard=self.writes)
-        self.stt = Transcriber()
-        self.conversations: dict[int, Conversation] = {}
-        self.locks: dict[int, asyncio.Lock] = {}
+        self.svc = services or Services(s)
+        self.iiko, self.sheets, self.writes = self.svc.iiko, self.svc.sheets, self.svc.writes
+        self.assistant, self.stt = self.svc.assistant, self.svc.stt
+        self.conversations: dict[int, Conversation] = self.svc.conversations
         self.bot = Bot(s.telegram_token)
         self.dp = Dispatcher()
+        self.web = None          # веб-приложение (iikobot.web.server.WebApp), если запущено
+        self.username = ""
         self._register()
+
+    def web_url(self) -> str:
+        return os.getenv("WEB_PUBLIC_URL", "").rstrip("/")
+
+    def app_button(self) -> InlineKeyboardMarkup | None:
+        url = self.web_url()
+        if not url.startswith("https://"):
+            return None
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📊 Открыть приложение",
+                                                                           web_app=WebAppInfo(url=url))]])
 
     def allowed(self, m: Message) -> bool:
         return bool(m.from_user and m.from_user.id in self.s.telegram_allowed_users)
 
     # ------------------------------------------------------------ ответ
     async def answer(self, chat_id: int, question: str, reply_to: Message | None = None) -> None:
-        lock = self.locks.setdefault(chat_id, asyncio.Lock())
+        lock = self.svc.lock(chat_id)
         if lock.locked() and reply_to:
             await reply_to.answer("Ещё отвечаю на предыдущий вопрос, подождите.")
             return
         async with lock:
-            conv = self.conversations.setdefault(chat_id, Conversation())
-
             async def typing() -> None:
                 while True:
                     await self.bot.send_chat_action(chat_id, ChatAction.TYPING)
@@ -95,11 +100,7 @@ class IikoBot:
 
             t = asyncio.create_task(typing())
             try:
-                ans = await self.assistant.ask(conv, question)
-            except Exception as e:
-                log.exception("ошибка при ответе")
-                conv.reset()
-                ans = Answer(f"Не получилось ответить: {type(e).__name__}: {e}", [])
+                ans = await self.svc.ask(chat_id, question)
             finally:
                 t.cancel()
             await self.send(chat_id, ans)
@@ -126,13 +127,42 @@ class IikoBot:
     def _register(self) -> None:
         dp = self.dp
 
+        @dp.message(CommandStart(deep_link=True))
+        async def on_start_link(m: Message, command: CommandObject) -> None:
+            arg = command.args or ""
+            if arg.startswith("web_") and self.web is not None:
+                if not self.allowed(m):
+                    self.web.deny_login(arg[4:])
+                    await m.answer(f"Нет доступа к приложению. Ваш Telegram id: {m.from_user.id} — "
+                                   "передайте его администратору бота.")
+                    return
+                u = m.from_user
+                ok = self.web.approve_login(arg[4:], u.id, u.full_name or u.username or str(u.id))
+                await m.answer("✅ Вход подтверждён — вернитесь в приложение." if ok
+                               else "Ссылка для входа устарела. Нажмите «Войти через Telegram» в приложении ещё раз.")
+                return
+            await on_help(m)
+
         @dp.message(Command("start", "help"))
         async def on_help(m: Message) -> None:
             if not self.allowed(m):
                 await m.answer(f"Нет доступа. Ваш Telegram id: {m.from_user.id if m.from_user else '?'} — "
                                "передайте его администратору бота.")
                 return
-            await m.answer(HELP)
+            await m.answer(HELP, reply_markup=self.app_button())
+
+        @dp.message(Command("app"))
+        async def on_app(m: Message) -> None:
+            if not self.allowed(m):
+                return
+            kb = self.app_button()
+            if kb:
+                await m.answer("Дашборды, отчёты и ассистент — в приложении:", reply_markup=kb)
+            elif self.web is not None:
+                await m.answer("Приложение запущено, но для Telegram нужен адрес https:// — задайте WEB_PUBLIC_URL "
+                               f"(см. README). Локально оно открывается в браузере: http://localhost:{self.web.port}")
+            else:
+                await m.answer("Веб-приложение не запущено (WEB_ENABLED=false).")
 
         @dp.message(Command("new"))
         async def on_new(m: Message) -> None:
@@ -205,23 +235,10 @@ class IikoBot:
             await c.answer()
             if c.message:
                 await c.message.edit_reply_markup(reply_markup=None)
-            conv = self.conversations.setdefault(c.message.chat.id, Conversation())
-            if choice != "yes":
-                audit(uid, a, "cancelled")
-                conv.notes.append(f"пользователь ОТМЕНИЛ действие {a.action_id}: {a.description}")
-                await self.bot.send_message(c.message.chat.id, f"❌ {a.action_id} отменено, в iiko ничего не менялось.")
-                return
-            try:
-                status, _, data = await self.iiko.call(a.method, a.path, a.query, a.body, a.body_format)
-                detail = str(data)[:1500]
-                audit(uid, a, f"done {status}", detail)
-                conv.notes.append(f"действие {a.action_id} ВЫПОЛНЕНО (HTTP {status}): {a.description}. Ответ iiko: {detail[:800]}")
-                await self.bot.send_message(c.message.chat.id, f"✅ {a.action_id} выполнено в iiko (HTTP {status}).\n"
-                                                               f"Ответ iiko: {detail[:3000]}")
-            except Exception as e:
-                audit(uid, a, "error", str(e))
-                conv.notes.append(f"действие {a.action_id} НЕ выполнено, ошибка iiko: {e}")
-                await self.bot.send_message(c.message.chat.id, f"⚠️ {a.action_id} не выполнено: {e}")
+            conv = self.svc.conversation(c.message.chat.id)
+            res = await self.svc.execute_action(uid, a, choice == "yes", conv)
+            icon = "❌" if choice != "yes" else ("✅" if res.ok else "⚠️")
+            await self.bot.send_message(c.message.chat.id, f"{icon} {res.message}"[:4000])
 
         @dp.message(F.text)
         async def on_text(m: Message) -> None:
@@ -256,7 +273,21 @@ class IikoBot:
                     log.exception("ежедневный отчёт для %s", chat)
 
     async def run(self) -> None:
+        me = await self.bot.get_me()
+        self.username = me.username or ""
+        web_runner = None
+        if os.getenv("WEB_ENABLED", "true").lower() not in ("0", "false", "no"):
+            from .web.server import WebApp
+            self.web = WebApp(self.s, self.svc, bot=self)
+            web_runner = await self.web.start()
+        if self.web_url().startswith("https://"):
+            try:
+                await self.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                    text="Приложение", web_app=WebAppInfo(url=self.web_url())))
+            except Exception:
+                log.exception("не удалось поставить кнопку меню")
         await self.bot.set_my_commands([
+            BotCommand(command="app", description="Дашборды и отчёты"),
             BotCommand(command="day", description="Отчёт за вчера"),
             BotCommand(command="week", description="Отчёт за прошлую неделю"),
             BotCommand(command="month", description="Отчёт за текущий месяц"),
@@ -269,7 +300,12 @@ class IikoBot:
             await self.dp.start_polling(self.bot)
         finally:
             daily.cancel()
-            await self.iiko.close()
+            if web_runner is not None:
+                await web_runner.cleanup()
+            await self.svc.close()
+
+    async def send_document(self, chat_id: int, data: bytes, filename: str, caption: str = "") -> None:
+        await self.bot.send_document(chat_id, BufferedInputFile(data, filename), caption=caption[:1000] or None)
 
 
 async def main() -> None:

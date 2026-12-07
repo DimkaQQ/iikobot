@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>iikobot</title>
+  <meta name="description" content="Цифры ресторана из iiko: сводка, продажи, команда, касса, склад, отчёты и ассистент">
+  <meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101214" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="iikobot">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/assets/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png">
+  <link rel="preload" href="/assets/fonts/onest-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/app.css?v=__V__">
+  <script>
+    // SDK Telegram подключается только внутри Telegram (в адресе есть tgWebAppData) — в браузере и PWA он не нужен
+    if (/tgWebApp/.test(location.hash + location.search)) document.write('<script src="https://telegram.org/js/telegram-web-app.js?59"><\/script>');
+  </script>
+  <script src="/assets/vendor/charts.js?v=__V__"></script>
+  <script type="module" src="/assets/js/app.js?v=__V__"></script>
+</head>
+<body>
+  <div id="app"><main class="login"><div class="login-box"><div class="skel line" style="width:40%"></div><div class="skel line"></div><div class="skel line" style="width:70%"></div></div></main></div>
+  <noscript>Для работы приложения нужен JavaScript.</noscript>
+</body>
+</html>

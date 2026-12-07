@@ -115,3 +115,17 @@ async def test_license_limit(server):
     finally:
         for c in clients:
             await c.close()
+
+
+async def test_empty_answers_from_iiko_are_handled(server):
+    """Пустой ответ iiko (нет явок/смен за период) не должен ронять отчёты."""
+    iiko = IikoClient(server.url, "demo", "demo")
+    ctx = ToolContext(iiko=iiko, org=ORG, store=ResultStore())
+    future = (date.today() + timedelta(days=30)).isoformat()
+    try:
+        for name in ("employee_attendance", "cash_shifts", "sales_summary", "deleted_items", "waiter_performance"):
+            text, err = await run_tool(ctx, name, {"date_from": future, "date_to": future,
+                                                   "departments": ["Ресторан А", "Ресторан Б"]})
+            assert not err, f"{name}: {text}"
+    finally:
+        await iiko.close()

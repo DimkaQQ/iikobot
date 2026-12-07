@@ -1,0 +1,448 @@
+"""Веб-приложение (PWA и Telegram Mini App) поверх тех же инструментов, что и бот.
+
+Все цифры считает тот же код (tools.call_tool), что отвечает в Telegram, по тем же правилам доступа
+к подразделениям. Вход:
+  • внутри Telegram — по подписанным данным Mini App (initData, проверка HMAC токеном бота);
+  • в браузере/PWA — кнопкой «Войти через Telegram»: бот подтверждает вход по одноразовой ссылке;
+  • в демо-режиме на этом же компьютере — кнопкой «Демо-вход».
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import secrets
+import time
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl
+
+from aiohttp import web
+
+from ..config import Settings
+from ..iiko_client import IikoError
+from ..outputs import SheetsNotConfigured
+from ..services import Services, build_xlsx, sheets_blocks
+from ..speech import SpeechError
+from ..tools import READ_TOOLS_FOR_WEB, ResultStore, ToolContext, ToolInputError, call_tool
+
+log = logging.getLogger("iikobot.web")
+STATIC = Path(__file__).parent / "static"
+SESSION_DAYS = 30
+MAX_AUDIO = 15 * 1024 * 1024
+
+
+def _b64(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def _unb64(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def check_init_data(init_data: str, bot_token: str, max_age: int = 24 * 3600) -> dict[str, Any]:
+    """Проверка подписи Telegram Mini App (core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)."""
+    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    got = pairs.pop("hash", "")
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    want = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not got or not hmac.compare_digest(want, got):
+        raise PermissionError("Подпись Telegram не сходится")
+    if time.time() - int(pairs.get("auth_date", "0")) > max_age:
+        raise PermissionError("Данные входа устарели — откройте приложение заново")
+    return json.loads(pairs.get("user", "{}"))
+
+
+@dataclass
+class User:
+    id: int
+    name: str
+    demo_login: bool = False
+
+
+@dataclass
+class UserState:
+    store: ResultStore = field(default_factory=ResultStore)
+
+    def __post_init__(self) -> None:
+        self.store.MAX = 300
+
+
+class WebApp:
+    def __init__(self, s: Settings, svc: Services, bot: Any = None):
+        self.s, self.svc, self.bot = s, svc, bot
+        self.port = int(os.getenv("WEB_PORT", "8080"))
+        self.host = os.getenv("WEB_HOST", "127.0.0.1")
+        seed = os.getenv("WEB_SECRET") or (s.telegram_token and hashlib.sha256(
+            ("iikobot-web|" + s.telegram_token).encode()).hexdigest()) or secrets.token_hex(32)
+        self.secret = seed.encode()
+        self.logins: dict[str, dict[str, Any]] = {}
+        self.users: dict[int, UserState] = {}
+        self.files: dict[str, tuple[float, bytes, str, str]] = {}
+        self.cache: dict[str, tuple[float, dict]] = {}
+        self.version = self._version()
+        self.app = self._build()
+
+    # ------------------------------------------------------------ сессии
+    def issue(self, u: User) -> str:
+        payload = _b64(json.dumps({"u": u.id, "n": u.name, "d": u.demo_login,
+                                   "e": int(time.time()) + SESSION_DAYS * 86400}).encode())
+        sig = _b64(hmac.new(self.secret, payload.encode(), hashlib.sha256).digest())
+        return f"{payload}.{sig}"
+
+    def verify(self, token: str) -> User:
+        try:
+            payload, sig = token.split(".", 1)
+        except ValueError:
+            raise web.HTTPUnauthorized(text="Нужен вход")
+        want = _b64(hmac.new(self.secret, payload.encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(want, sig):
+            raise web.HTTPUnauthorized(text="Сессия недействительна")
+        d = json.loads(_unb64(payload))
+        if d["e"] < time.time():
+            raise web.HTTPUnauthorized(text="Сессия истекла — войдите заново")
+        u = User(int(d["u"]), d.get("n", ""), bool(d.get("d")))
+        if not u.demo_login and u.id not in self.s.telegram_allowed_users:
+            raise web.HTTPForbidden(text="Доступ закрыт администратором бота")
+        return u
+
+    def user(self, request: web.Request) -> User:
+        auth = request.headers.get("Authorization", "")
+        return self.verify(auth.removeprefix("Bearer ").strip())
+
+    def state(self, u: User) -> UserState:
+        return self.users.setdefault(u.id, UserState())
+
+    def dev_login_allowed(self, request: web.Request) -> bool:
+        if not self.s.demo:
+            return False
+        if os.getenv("WEB_DEV_LOGIN", "").lower() in ("1", "true", "yes"):
+            return True
+        try:
+            return ipaddress.ip_address(request.remote or "0.0.0.0").is_loopback and \
+                "x-forwarded-for" not in {k.lower() for k in request.headers}
+        except ValueError:
+            return False
+
+    # вход через бота (для PWA/браузера)
+    def approve_login(self, code: str, user_id: int, name: str) -> bool:
+        item = self.logins.get(code)
+        if not item or time.time() - item["t"] > 600 or item["status"] != "pending":
+            return False
+        item.update(status="ok", user=User(user_id, name))
+        return True
+
+    def deny_login(self, code: str) -> None:
+        if code in self.logins:
+            self.logins[code]["status"] = "denied"
+
+    # ------------------------------------------------------------ приложение
+    def _version(self) -> str:
+        h = hashlib.sha1()
+        for p in sorted(STATIC.rglob("*")):
+            if p.is_file():
+                h.update(p.name.encode())
+                h.update(str(p.stat().st_mtime_ns).encode())
+        return h.hexdigest()[:10]
+
+    def _build(self) -> web.Application:
+        app = web.Application(client_max_size=MAX_AUDIO + 1024 * 1024, middlewares=[self._errors])
+        r = app.router
+        r.add_get("/", self.index)
+        r.add_get("/app", self.index)
+        r.add_get("/sw.js", self.service_worker)
+        r.add_get("/manifest.webmanifest", self.manifest)
+        r.add_get("/api/config", self.config)
+        r.add_post("/api/auth/telegram", self.auth_telegram)
+        r.add_post("/api/auth/link", self.auth_link)
+        r.add_get("/api/auth/link/{code}", self.auth_link_poll)
+        r.add_post("/api/auth/dev", self.auth_dev)
+        r.add_get("/api/me", self.me)
+        r.add_post("/api/data/{tool}", self.data)
+        r.add_post("/api/chat", self.chat)
+        r.add_post("/api/chat/reset", self.chat_reset)
+        r.add_post("/api/voice", self.voice)
+        r.add_post("/api/action/{id}", self.action)
+        r.add_post("/api/export/xlsx", self.export_xlsx)
+        r.add_post("/api/export/sheets", self.export_sheets)
+        r.add_post("/api/export/telegram", self.export_telegram)
+        r.add_get("/api/files/{fid}", self.file)
+        r.add_static("/assets/", STATIC / "assets", append_version=False)
+        return app
+
+    @web.middleware
+    async def _errors(self, request: web.Request, handler):
+        try:
+            resp = await handler(request)
+        except web.HTTPException as e:
+            if request.path.startswith("/api/") and e.status >= 400:
+                return web.json_response({"error": e.text or e.reason}, status=e.status)
+            raise
+        except (ToolInputError, IikoError, SpeechError, SheetsNotConfigured, ValueError) as e:
+            return web.json_response({"error": str(e)}, status=400 if not isinstance(e, IikoError) else 502)
+        except Exception as e:  # noqa: BLE001
+            log.exception("web %s", request.path)
+            return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        if request.path.startswith("/api/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        elif request.path.startswith("/assets/") and "/fonts/" not in request.path and "/icons/" not in request.path:
+            resp.headers["Cache-Control"] = "no-cache"  # проверять обновления после каждого деплоя
+        return resp
+
+    async def start(self) -> web.AppRunner:
+        runner = web.AppRunner(self.app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, self.host, self.port).start()
+        log.info("Веб-приложение: http://%s:%s %s", self.host, self.port,
+                 f"(публично: {os.getenv('WEB_PUBLIC_URL')})" if os.getenv("WEB_PUBLIC_URL") else "")
+        return runner
+
+    # ------------------------------------------------------------ статика
+    async def index(self, request: web.Request) -> web.Response:
+        html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__V__", self.version)
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
+    async def service_worker(self, request: web.Request) -> web.Response:
+        js = (STATIC / "sw.js").read_text(encoding="utf-8").replace("__V__", self.version)
+        return web.Response(text=js, content_type="application/javascript",
+                            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+    async def manifest(self, request: web.Request) -> web.Response:
+        return web.Response(text=(STATIC / "manifest.webmanifest").read_text(encoding="utf-8"),
+                            content_type="application/manifest+json")
+
+    # ------------------------------------------------------------ вход
+    async def config(self, request: web.Request) -> web.Response:
+        return web.json_response({
+            "demo": self.s.demo,
+            "bot": getattr(self.bot, "username", "") or "",
+            "dev_login": self.dev_login_allowed(request),
+            "restaurant": self.s.org.restaurant,
+            "version": self.version,
+        })
+
+    async def auth_telegram(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        if not self.s.telegram_token:
+            raise web.HTTPBadRequest(text="Не задан TELEGRAM_BOT_TOKEN — вход через Telegram недоступен")
+        try:
+            tg = check_init_data(str(body.get("init_data", "")), self.s.telegram_token)
+        except (PermissionError, ValueError) as e:
+            raise web.HTTPUnauthorized(text=str(e))
+        uid = int(tg.get("id", 0))
+        if uid not in self.s.telegram_allowed_users:
+            raise web.HTTPForbidden(text=f"Нет доступа. Ваш Telegram id: {uid} — передайте его администратору бота")
+        name = " ".join(filter(None, [tg.get("first_name"), tg.get("last_name")])) or tg.get("username", "")
+        u = User(uid, name)
+        return web.json_response({"token": self.issue(u), "user": {"id": u.id, "name": u.name}})
+
+    async def auth_link(self, request: web.Request) -> web.Response:
+        if not getattr(self.bot, "username", ""):
+            raise web.HTTPBadRequest(text="Бот не запущен — вход по ссылке недоступен")
+        for k in [k for k, v in self.logins.items() if time.time() - v["t"] > 600]:
+            self.logins.pop(k, None)
+        code = secrets.token_urlsafe(18)
+        self.logins[code] = {"t": time.time(), "status": "pending"}
+        return web.json_response({"code": code, "url": f"https://t.me/{self.bot.username}?start=web_{code}"})
+
+    async def auth_link_poll(self, request: web.Request) -> web.Response:
+        item = self.logins.get(request.match_info["code"])
+        if not item or time.time() - item["t"] > 600:
+            return web.json_response({"status": "expired"})
+        if item["status"] == "ok":
+            u: User = item["user"]
+            self.logins.pop(request.match_info["code"], None)
+            return web.json_response({"status": "ok", "token": self.issue(u), "user": {"id": u.id, "name": u.name}})
+        return web.json_response({"status": item["status"]})
+
+    async def auth_dev(self, request: web.Request) -> web.Response:
+        if not self.dev_login_allowed(request):
+            raise web.HTTPForbidden(text="Демо-вход доступен только в демо-режиме на этом компьютере")
+        u = User(0, "Демо-пользователь", demo_login=True)
+        return web.json_response({"token": self.issue(u), "user": {"id": 0, "name": u.name}})
+
+    # ------------------------------------------------------------ данные
+    async def me(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        org = self.s.org
+        deps = org.allowed_departments or org.chain_departments or ([org.restaurant] if org.restaurant else [])
+        return web.json_response({
+            "user": {"id": u.id, "name": u.name, "demo_login": u.demo_login},
+            "demo": self.s.demo,
+            "org": {"restaurant": org.restaurant, "chain": org.chain_name, "chain_head": org.chain_head,
+                    "group": org.group_name, "departments": deps, "currency": org.currency,
+                    "upsell_groups": org.upsell_groups, "role": org.role},
+            "features": {
+                "sheets": self.svc.sheets.configured,
+                "telegram_send": bool(self.bot) and not u.demo_login,
+                "write": self.svc.writes.enabled,
+                "voice": True,
+                "assistant": bool(os.getenv("ANTHROPIC_API_KEY")),
+            },
+            "today": date.today().isoformat(),
+        })
+
+    async def data(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        name = request.match_info["tool"]
+        if name not in READ_TOOLS_FOR_WEB:
+            raise web.HTTPNotFound(text=f"Нет такого отчёта: {name}")
+        args = await request.json() if request.can_read_body else {}
+        if not isinstance(args, dict):
+            raise web.HTTPBadRequest(text="Ожидался JSON-объект")
+        key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        st = self.state(u)
+        hit = self.cache.get(key)
+        if hit and hit[0] > time.time():
+            data = dict(hit[1])
+            data["result_id"] = st.store.add(dict(data))
+        else:
+            ctx = ToolContext(iiko=self.svc.iiko, org=self.s.org, store=st.store)
+            data = await call_tool(ctx, name, args)
+            today = date.today().isoformat()
+            live = str(args.get("date_to", today)) >= today or name in ("store_balances", "cash_shifts")
+            self.cache[key] = (time.time() + (60 if live else 600), {k: v for k, v in data.items() if k != "result_id"})
+            if len(self.cache) > 500:
+                for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:100]:
+                    self.cache.pop(k, None)
+        return web.json_response(data, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
+
+    # ------------------------------------------------------------ ассистент
+    def _conv_key(self, u: User, thread: str = "") -> str:
+        return f"web:{u.id}" + (f":{thread}" if thread in ("report",) else "")
+
+    async def chat(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        body = await request.json()
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise web.HTTPBadRequest(text="Пустой вопрос")
+        if body.get("voice"):
+            text = f"(голосовое сообщение, расшифровка) {text}"
+        key = self._conv_key(u, str(body.get("thread", "")))
+        if body.get("fresh"):
+            self.svc.conversations.pop(key, None)
+        lock = self.svc.lock(key)
+        if lock.locked():
+            raise web.HTTPConflict(text="Ещё отвечаю на предыдущий вопрос")
+        async with lock:
+            ans = await self.svc.ask(key, text)
+        for a in ans.actions:
+            a.chat_id = key
+        return web.json_response({
+            "text": ans.text,
+            "sources": ans.sources_footer(),
+            "links": ans.links,
+            "images": [{"src": "data:image/png;base64," + base64.b64encode(a.data).decode(), "caption": a.caption}
+                       for a in ans.attachments],
+            "actions": [{"id": a.action_id, "summary": a.summary()} for a in ans.actions],
+        }, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
+
+    async def chat_reset(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        self.svc.conversations.pop(self._conv_key(u), None)
+        return web.json_response({"ok": True})
+
+    async def voice(self, request: web.Request) -> web.Response:
+        self.user(request)
+        reader = await request.multipart()
+        part = await reader.next()
+        if part is None or part.name != "audio":
+            raise web.HTTPBadRequest(text="Нет аудио")
+        data = await part.read(decode=False)
+        if len(data) > MAX_AUDIO:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_AUDIO, actual_size=len(data))
+        name = part.filename or "voice.webm"
+        text = await self.svc.stt.transcribe(bytes(data), name)
+        return web.json_response({"text": text})
+
+    async def action(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        body = await request.json()
+        if u.demo_login or not self.svc.writes.can_confirm(u.id, self.s.telegram_allowed_users):
+            raise web.HTTPForbidden(text="Нет прав подтверждать изменения в iiko")
+        aid = request.match_info["id"]
+        a = self.svc.writes.pending.get(aid)
+        if a is None or getattr(a, "chat_id", None) != self._conv_key(u):
+            raise web.HTTPNotFound(text="Действие не найдено или устарело")
+        a = self.svc.writes.pop(aid)
+        if a is None:
+            raise web.HTTPGone(text="Подтверждение истекло (15 минут). Попросите заново.")
+        res = await self.svc.execute_action(u.id, a, bool(body.get("confirm")), self.svc.conversation(self._conv_key(u)))
+        return web.json_response({"ok": res.ok, "message": res.message})
+
+    # ------------------------------------------------------------ выгрузки
+    def _sections(self, u: User, body: dict) -> tuple[str, list[tuple[str, dict]]]:
+        title = str(body.get("title") or "Отчёт iiko")[:90]
+        st = self.state(u)
+        secs = [(str(s.get("title") or "Раздел")[:60], st.store.get(str(s.get("result_id"))))
+                for s in body.get("sections", [])]
+        if not secs:
+            raise web.HTTPBadRequest(text="Нет разделов для выгрузки")
+        return title, secs
+
+    def _fname(self, title: str) -> str:
+        safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in title).strip() or "report"
+        return f"{safe} {date.today():%d.%m.%Y}.xlsx"
+
+    async def export_xlsx(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        title, secs = self._sections(u, await request.json())
+        data = await asyncio.to_thread(build_xlsx, title, secs, self.s.demo)
+        fid = secrets.token_urlsafe(24)
+        now = time.time()
+        self.files = {k: v for k, v in self.files.items() if v[0] > now}
+        self.files[fid] = (now + 600, data, self._fname(title),
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        return web.json_response({"url": f"/api/files/{fid}", "name": self._fname(title)})
+
+    async def file(self, request: web.Request) -> web.Response:
+        item = self.files.get(request.match_info["fid"])
+        if not item or item[0] < time.time():
+            raise web.HTTPNotFound(text="Файл устарел — сформируйте заново")
+        _, data, name, ctype = item
+        from urllib.parse import quote
+        return web.Response(body=data, content_type=ctype, headers={
+            "Content-Disposition": f"attachment; filename=\"iiko-report.xlsx\"; filename*=UTF-8''{quote(name)}"})
+
+    async def export_sheets(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        title, secs = self._sections(u, await request.json())
+        url = await self.svc.sheets.export(title + (" (ДЕМО)" if self.s.demo else ""), sheets_blocks(secs))
+        return web.json_response({"url": url})
+
+    async def export_telegram(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        if not self.bot or u.demo_login:
+            raise web.HTTPBadRequest(text="Отправка в Telegram доступна при входе через Telegram")
+        title, secs = self._sections(u, await request.json())
+        data = await asyncio.to_thread(build_xlsx, title, secs, self.s.demo)
+        await self.bot.send_document(u.id, data, self._fname(title),
+                                     caption=title + ("\n🧪 ДЕМО-ДАННЫЕ" if self.s.demo else ""))
+        return web.json_response({"ok": True})
+
+
+async def main() -> None:
+    """Только веб-приложение, без Telegram-бота: python -m iikobot.web"""
+    from ..config import Settings
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    s = Settings.from_env()
+    svc = Services(s)
+    app = WebApp(s, svc)
+    runner = await app.start()
+    print(f"Откройте http://localhost:{app.port}" + (" — демо-вход доступен" if s.demo else ""))
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
+        await svc.close()

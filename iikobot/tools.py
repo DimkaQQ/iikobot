@@ -726,7 +726,9 @@ async def employee_attendance(ctx: ToolContext, args: dict) -> dict:
         _, _, data = await ctx.iiko.call(
             "GET", f"/employees/attendance/department/{dep['id']}",
             [("from", d1.isoformat()), ("to", d2.isoformat()), ("withPaymentDetails", "true")])
-        items = _listify((data or {}).get("attendances", {}).get("attendance") if isinstance(data, dict) else None)
+        att = data.get("attendances") if isinstance(data, dict) else None
+        # пустой ответ iiko — <attendances/>, после разбора это пустая строка, а не словарь
+        items = _listify(att.get("attendance") if isinstance(att, dict) else None)
         for a in items:
             name = emps.get(a.get("employeeId"), a.get("employeeId"))
             if q and q not in str(name).lower():
@@ -1123,6 +1125,25 @@ TOOLS = [spec for spec, _ in TOOL_SPECS]
 _HANDLERS = {spec["name"]: fn for spec, fn in TOOL_SPECS}
 DATA_TOOLS = {n for n in _HANDLERS if n not in ("calculate", "export_to_google_sheets", "make_chart",
                                                 "iiko_api_search", "iiko_api_docs")}
+
+
+READ_TOOLS_FOR_WEB = ("get_org_structure", "sales_summary", "sales_breakdown", "waiter_performance", "menu_abc",
+                      "deleted_items", "employee_attendance", "cash_shifts", "store_balances", "list_employees",
+                      "list_products", "olap_report", "list_olap_fields")
+
+
+async def call_tool(ctx: ToolContext, name: str, args: dict) -> dict:
+    """Тот же инструмент, что у бота, но результат целиком (для веб-приложения). Ошибки — исключением.
+    Результат сохраняется в ctx.store под result_id — из него потом строятся выгрузки."""
+    fn = _HANDLERS.get(name)
+    if fn is None:
+        raise ToolInputError(f"Неизвестный инструмент {name}")
+    data = await fn(ctx, dict(args or {}))
+    full = data.pop(FULL_KEY, None) or {}
+    data.update(full)  # полные таблицы вместо обрезанных
+    data["result_id"] = ctx.store.add(dict(data))
+    ctx.runs.append(ToolRun(name, args, True, data.get("source", name)))
+    return data
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
