@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -207,6 +208,25 @@ async def _why_y(t: Truth) -> list[Want]:
                  "pct")]
 
 
+async def _weekend_share_w(t: Truth) -> list[Want]:
+    d1, d2 = t.period("prev_week")
+    d = await t.tool("sales_breakdown", d1, d2, group_by="day", limit=31)
+    rows = d.get("строки") or []
+    total = sum(r.get("выручка_со_скидкой") or 0 for r in rows)
+    wk = sum(r.get("выручка_со_скидкой") or 0 for r in rows if date.fromisoformat(str(r["day"])[:10]).weekday() >= 5)
+    return [Want("выручка в субботу и воскресенье", wk), Want("доля выходных", wk / total * 100 if total else 0, "pct")]
+
+
+async def _top_dessert_qty_b(t: Truth) -> list[Want]:
+    d = await t.tool("sales_breakdown", *t.period("prev_month"), departments=[t.names[1]], group_by="dish_group",
+                     group_by2="dish", sort_by="qty", limit=500)
+    rows = [r for r in d.get("строки") or [] if str(r.get("dish_group", "")).casefold().startswith("десерт")]
+    if not rows:
+        return []
+    top = max(rows, key=lambda r: r.get("блюд_шт") or 0)
+    return [Want("самый продаваемый десерт", top["dish"], "name"), Want("продано штук", top["блюд_шт"], "int")]
+
+
 def cases(names: list[str]) -> list[Case]:
     a, b = (names + ["", ""])[:2]
     return [
@@ -224,6 +244,10 @@ def cases(names: list[str]) -> list[Case]:
         Case("сколько в среднем выручки в день было у всей сети за прошлую неделю", _avg_per_day_w, smart=True),
         Case("на сколько процентов изменилась выручка сети за прошлую неделю по сравнению с позапрошлой",
              _week_vs_week, smart=True),
+        Case("какая доля выручки сети за прошлую неделю пришлась на выходные — субботу и воскресенье? "
+             "в процентах и в тенге", _weekend_share_w, smart=True),
+        Case(f"какой десерт в ресторане {b} продали больше всего в штуках за прошлый месяц и сколько штук?",
+             _top_dessert_qty_b, smart=True),
     ]
 
 
@@ -266,6 +290,19 @@ def unknown_numbers(text: str, pool: list[Any], wants: list[Want]) -> list[str]:
     return out
 
 
+class _Dropped(logging.Handler):
+    """Ловит «комментарий отброшен», чтобы напечатать под своим вопросом, а не вперемешку."""
+
+    def __init__(self, out: list[str]):
+        super().__init__(logging.WARNING)
+        self.out = out
+
+    def emit(self, record: logging.LogRecord) -> None:
+        msg = record.getMessage()
+        if msg.startswith("комментарий отброшен"):
+            self.out.append(msg.split(": ", 2)[-1])
+
+
 async def run(only: str = "", show: bool = False) -> int:
     from dotenv import load_dotenv
     load_dotenv(os.getenv("ENV_FILE", ".env"))
@@ -276,18 +313,22 @@ async def run(only: str = "", show: bool = False) -> int:
     svc = Services(s)
     raw = make_iiko_client(s)
     raw.cache_live_seconds = 0
-    total = ok_n = 0
+    total = ok_n = n_dropped = 0
     spent = 0.0
+    dropped: list[str] = []
+    catcher = _Dropped(dropped)
+    logging.getLogger("iikobot.quick").addHandler(catcher)
     try:
         names = await restaurant_names(ToolContext(iiko=raw, org=org, store=ResultStore()), deps)
         cs = [c for c in cases(names) if not only or (only == "smart") == c.smart]
         if len(names) < 2:
-            cs = [c for c in cs if c.expect not in (_a_vs_b, _foodcost_b_m)]
+            cs = [c for c in cs if c.expect not in (_a_vs_b, _foodcost_b_m, _top_dessert_qty_b)]
         print(f"Проверяю ответы бота на {len(cs)} вопросов{' (демо-данные)' if s.demo else ''}. "
               f"Правильные ответы считаются напрямую из iiko.\n")
         for i, c in enumerate(cs, 1):
             truth = Truth(ToolContext(iiko=raw, org=org, store=ResultStore()), deps, date.today(), names)
             wants = await c.expect(truth)
+            dropped.clear()
             try:
                 ans = await svc.ask(f"eval:{i}", c.question, user="eval")
             except Exception as e:
@@ -304,6 +345,9 @@ async def run(only: str = "", show: bool = False) -> int:
                 val = {"name": lambda v: v, "hour": lambda v: f"{int(v):02d}:00", "int": num,
                        "pct": lambda v: f"{float(v):+.1f}%".replace(".", ",")}.get(w.kind, lambda v: money(v, org.currency))(w.value)
                 print(f"   {'✓' if w not in missing else '✗ НЕТ В ОТВЕТЕ'} {w.label}: {val}")
+            for msg in dropped:
+                n_dropped += 1
+                print(f"   ⚠️ комментарий ИИ не показан — в нём число, которого нет в отчёте:\n      {msg[:400]}")
             await truth.repeat(ans.runs)
             odd = unknown_numbers(ai_text(ans), truth.pool, wants)
             if odd:
@@ -314,9 +358,12 @@ async def run(only: str = "", show: bool = False) -> int:
                 print(f"   │ {body[:3000]}")
             print()
     finally:
+        logging.getLogger("iikobot.quick").removeHandler(catcher)
         await raw.close()
         await svc.close()
     print(f"Итого: верно {ok_n} из {total}, потрачено ≈${spent:.3f}.")
+    if n_dropped:
+        print(f"Комментариев ИИ не показано: {n_dropped} (в них было число не из отчёта — бот их скрыл, ответ без них).")
     if ok_n < total:
         print("Где ✗ — нужной цифры или имени нет в ответе (ответ напечатан выше). Пришлите этот вывод разработчику.")
     return total - ok_n
@@ -324,7 +371,7 @@ async def run(only: str = "", show: bool = False) -> int:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Правильные ли цифры в ответах бота")
-    ap.add_argument("--only", choices=["quick", "smart"], default="", help="только готовые отчёты или только ассистент")
+    ap.add_argument("--only", choices=["quick", "smart"], default="", help="quick — простые вопросы (доли цента), smart — вопросы с расчётом")
     ap.add_argument("--show", action="store_true", help="печатать ответы целиком")
     a = ap.parse_args()
     raise SystemExit(1 if asyncio.run(run(a.only, a.show)) else 0)

@@ -61,3 +61,24 @@ async def test_cases_have_expected_answers(svc):  # noqa: F811
                      date.today(), ["Ресторан А", "Ресторан Б"])
         wants = await c.expect(t)
         assert wants and all(w.value not in (None, "") for w in wants), c.question
+
+
+def test_comment_numbers_rounded_like_people_write():
+    from iikobot.quick import comment_is_grounded
+    facts = {"выручка": 2566800, "шт": 217, "доля_%": 42.7, "эффект": 243652.5, "Часы": {"19:00": -204830}}
+    assert comment_is_grounded("≈2,57 млн ₸ за 217 порций, почти 43%, +243 653 ₸, провал в 19:00", facts)
+    assert comment_is_grounded("около 2,6 млн ₸", facts)
+    assert not comment_is_grounded("2,7 млн ₸", facts)
+    assert not comment_is_grounded("доля 45%", facts)
+
+
+async def test_summary_answers_average_per_day_and_a_vs_b(svc):  # noqa: F811
+    from iikobot.reports import period_dates
+    w = period_dates("prev_week", date.today())
+    names = ["Ресторан А", "Ресторан Б"]
+    svc.quick.client = Fake(routes=[route("summary", *w, scope="chain")], comments=[""])
+    ans = await svc.ask("eval:9", "на сколько процентов А больше Б и сколько в среднем в день", user="eval")
+    for c in (ae._a_vs_b, ae._avg_per_day_w, ae._week_vs_week):
+        t = ae.Truth(ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore()), names, date.today(), names)
+        assert all(w_.found(ans.text) for w_ in await c(t)), (c.__name__, ans.text)
+    assert "В среднем за день:" in ans.text and "выручка тогда" in ans.text and "% больше, чем Ресторан Б" in ans.text

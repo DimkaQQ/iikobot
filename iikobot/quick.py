@@ -471,7 +471,8 @@ def _facts_numbers(facts: Any) -> set[float]:
 
     def walk(v: Any) -> None:
         if isinstance(v, dict):
-            for x in v.values():
+            for k, x in v.items():
+                walk(k)          # в ключах бывают числа: «19:00», «2 смена»
                 walk(x)
         elif isinstance(v, list):
             for x in v:
@@ -494,13 +495,35 @@ def fix_currency(text: str, cur: str) -> str:
     return _OTHER_MONEY.sub(" " + cur, text)
 
 
+_NUM_UNIT = re.compile(r"\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?(?:\s*(млн|миллион\w*|млрд|тыс\w*))?", re.I)
+
+
+def _numbers_written(text: str) -> list[tuple[float, float]]:
+    """Числа, как их пишет человек: (значение, допуск по записи). «2,57 млн» → (2 570 000, 5 000),
+    «43%» → (43, 0,5), «243 653» → (243 653, 0,5)."""
+    out = []
+    for m in _NUM_UNIT.finditer(text):
+        body = m.group()[: m.start(1) - m.start()] if m.group(1) else m.group()
+        s = re.sub(r"[\s\u00a0\u202f]", "", body).replace(",", ".")
+        try:
+            v = float(s)
+        except ValueError:
+            continue
+        unit = (m.group(1) or "").lower()
+        scale = 1e9 if unit.startswith("млрд") else 1e6 if unit.startswith(("млн", "миллион")) else \
+            1e3 if unit.startswith("тыс") else 1.0
+        decimals = len(s.split(".")[1]) if "." in s else 0
+        out.append((v * scale, 0.5 * 10 ** -decimals * scale + 1e-9))
+    return out
+
+
 def comment_is_grounded(comment: str, facts: Any) -> bool:
-    """Каждое число в комментарии должно быть в данных отчёта (с точностью до округления)."""
+    """Каждое число в комментарии должно быть в данных отчёта (с точностью до того, как оно округлено)."""
     known = _facts_numbers(facts)
-    for n in _numbers_in(comment):
+    for n, tol in _numbers_written(comment):
         if n < 10 and float(n).is_integer():   # «2 смены», «3 блюда» — мелкие счётные слова
             continue
-        if not any(abs(n - k) <= max(0.051, abs(k) * 0.005) for k in known):
+        if not any(abs(n - k) <= max(0.051, tol, abs(k) * 0.005) for k in known):
             return False
     return True
 
@@ -808,15 +831,38 @@ class QuickAnswers:
             lines.append(f"Фудкост: {pct(t.get('фудкост_%'))}{change(t.get('фудкост_%'), g('фудкост_%'), points=True)}")
         if t.get("скидки"):
             lines.append(f"Скидки: {money(t.get('скидки'), cur)}")
+        days = (min(r.d2, today) - r.d1).days + 1
+        if days > 1 and t.get("выручка_со_скидкой"):
+            avg = t["выручка_со_скидкой"] / days
+            note = ", сегодня — неполный день" if r.d2 >= today else ""
+            lines.append(f"В среднем за день: {money(avg, cur)} ({plural(days, 'день', 'дня', 'дней')}{note})")
+            facts["в_среднем_за_день"] = round(avg, 2)
+            facts["дней"] = days
         if p is not None:
             note = " (сегодня — неполный день)" if r.d2 >= today else ""
-            lines.append(f"\nСравнение: с {period_name(c1, c2, today)}{note}")
-        if len(now.get("по_подразделениям") or []) > 1:
+            was = f", выручка тогда {money(p.get('выручка_со_скидкой'), cur)}" if p.get("выручка_со_скидкой") else ""
+            lines.append(f"\nСравнение: с {period_name(c1, c2, today)}{was}{note}")
+            if p.get("выручка_со_скидкой") and t.get("выручка_со_скидкой") is not None:
+                facts["разница_выручки"] = round(t["выручка_со_скидкой"] - p["выручка_со_скидкой"], 2)
+        deps_rows = sorted(now.get("по_подразделениям") or [], key=lambda x: -(x.get("выручка_со_скидкой") or 0))
+        if len(deps_rows) > 1:
+            total = sum(x.get("выручка_со_скидкой") or 0 for x in deps_rows)
             lines.append("\nПо ресторанам:")
-            for row in sorted(now["по_подразделениям"], key=lambda x: -(x.get("выручка_со_скидкой") or 0)):
-                lines.append(f"• {row['подразделение']} — {money(row.get('выручка_со_скидкой'), cur)}, "
+            for row in deps_rows:
+                share = f" ({pct((row.get('выручка_со_скидкой') or 0) / total * 100)})" if total else ""
+                lines.append(f"• {row['подразделение']} — {money(row.get('выручка_со_скидкой'), cur)}{share}, "
                              f"{num(row.get('чеков'))} чеков, ср. чек {money(row.get('средний_чек'), cur)}")
-            facts["по_ресторанам"] = {row["подразделение"]: row.get("выручка_со_скидкой") for row in now["по_подразделениям"]}
+            facts["по_ресторанам"] = {row["подразделение"]: row.get("выручка_со_скидкой") for row in deps_rows}
+            if total:
+                facts["доли_ресторанов_%"] = {row["подразделение"]: round((row.get("выручка_со_скидкой") or 0) / total * 100, 1)
+                                              for row in deps_rows}
+            a, b = deps_rows[0], deps_rows[1]
+            ra, rb = a.get("выручка_со_скидкой") or 0, b.get("выручка_со_скидкой") or 0
+            if len(deps_rows) == 2 and rb > 0:
+                lines.append(f"{a['подразделение']} — на {pct((ra / rb - 1) * 100)} больше, чем {b['подразделение']} "
+                             f"(+{money(ra - rb, cur)})")
+                facts["разница_ресторанов"] = {"больше": a["подразделение"], "на_%": round((ra / rb - 1) * 100, 1),
+                                               "на_сумму": round(ra - rb, 2)}
         return "\n".join(lines), facts
 
     async def _top_dishes(self, ctx: ToolContext, r: Route, n: int) -> tuple[str, list]:
@@ -1177,7 +1223,8 @@ class QuickAnswers:
             lines.append(f"\n{title} — больше всего {'прибавили' if up else 'потеряли'}:")
             lines += [f"• {name(k)}: {sign(v)} ({money(old_rows.get(k, 0), cur)} → {money(cur_rows.get(k, 0), cur)})"
                       for k, v in diffs[:3]]
-            facts[title] = {name(k): round(v, 2) for k, v in diffs[:3]}
+            facts[title] = {name(k): {"изменение": round(v, 2), "было": round(old_rows.get(k, 0), 2),
+                                      "стало": round(cur_rows.get(k, 0), 2)} for k, v in diffs[:3]}
         lines.append("\nВсе суммы посчитаны по данным iiko, причины — по тому, где изменилась выручка.")
         return head, "\n".join(lines), facts
 
