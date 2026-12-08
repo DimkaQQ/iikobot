@@ -19,7 +19,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -31,6 +31,8 @@ from ..iiko_client import IikoError
 from ..outputs import SheetsNotConfigured
 from ..services import Services, build_xlsx, sheets_blocks
 from ..speech import SpeechError
+from ..reports import (DIMENSIONS, FILTERS, METRICS, PARTS, PERIODS, WHEN, describe_schedule, describe_spec, next_run,
+                       period_dates, when_text)
 from ..tools import READ_TOOLS_FOR_WEB, ResultStore, ToolContext, ToolInputError, call_tool
 
 log = logging.getLogger("iikobot.web")
@@ -175,6 +177,17 @@ class WebApp:
         r.add_post("/api/export/sheets", self.export_sheets)
         r.add_post("/api/export/telegram", self.export_telegram)
         r.add_get("/api/files/{fid}", self.file)
+        r.add_get("/api/reports/meta", self.reports_meta)
+        r.add_get("/api/reports/templates", self.templates_list)
+        r.add_post("/api/reports/templates", self.template_save)
+        r.add_put("/api/reports/templates/{id}", self.template_save)
+        r.add_delete("/api/reports/templates/{id}", self.template_delete)
+        r.add_post("/api/reports/run", self.report_run)
+        r.add_get("/api/reports/subscriptions", self.subs_list)
+        r.add_post("/api/reports/subscriptions", self.sub_save)
+        r.add_put("/api/reports/subscriptions/{id}", self.sub_save)
+        r.add_delete("/api/reports/subscriptions/{id}", self.sub_delete)
+        r.add_post("/api/reports/subscriptions/{id}/send", self.sub_send)
         r.add_static("/assets/", STATIC / "assets", append_version=False)
         return app
 
@@ -186,6 +199,8 @@ class WebApp:
             if request.path.startswith("/api/") and e.status >= 400:
                 return web.json_response({"error": e.text or e.reason}, status=e.status)
             raise
+        except PermissionError as e:
+            return web.json_response({"error": str(e)}, status=403)
         except (ToolInputError, IikoError, SpeechError, SheetsNotConfigured, ValueError) as e:
             return web.json_response({"error": str(e)}, status=400 if not isinstance(e, IikoError) else 502)
         except Exception as e:  # noqa: BLE001
@@ -345,7 +360,9 @@ class WebApp:
             "source_errors": ans.data_errors(),
             "links": ans.links,
             "images": [{"src": "data:image/png;base64," + base64.b64encode(a.data).decode(), "caption": a.caption}
-                       for a in ans.attachments],
+                       for a in ans.attachments if a.kind == "photo"],
+            "files": [{"url": self._keep_file(a.data, a.filename or "report.xlsx"), "name": a.filename or "report.xlsx"}
+                      for a in ans.attachments if a.kind == "document"],
             "actions": [{"id": a.action_id, "summary": a.summary()} for a in ans.actions],
         }, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
 
@@ -407,6 +424,13 @@ class WebApp:
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         return web.json_response({"url": f"/api/files/{fid}", "name": self._fname(title)})
 
+    def _keep_file(self, data: bytes, name: str) -> str:
+        fid = secrets.token_urlsafe(24)
+        now = time.time()
+        self.files = {k: v for k, v in self.files.items() if v[0] > now}
+        self.files[fid] = (now + 600, data, name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        return f"/api/files/{fid}"
+
     async def file(self, request: web.Request) -> web.Response:
         item = self.files.get(request.match_info["fid"])
         if not item or item[0] < time.time():
@@ -430,6 +454,91 @@ class WebApp:
         data = await asyncio.to_thread(build_xlsx, title, secs, self.s.demo)
         await self.bot.send_document(u.id, data, self._fname(title),
                                      caption=title + ("\n🧪 ДЕМО-ДАННЫЕ" if self.s.demo else ""))
+        return web.json_response({"ok": True})
+
+
+    # ------------------------------------------------------------ конструктор отчётов и рассылка
+    def _admin(self, u: User) -> bool:
+        return (u.demo_login and self.s.demo) or self.svc.is_admin(u.id)
+
+    def _tpl_out(self, t: dict, u: User) -> dict:
+        return {**t, "mine": t.get("owner") == u.id,
+                "editable": self.svc.book.can_edit(t, u.id, self._admin(u)), "summary": describe_spec(t)}
+
+    async def reports_meta(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        names = await self.svc.quick.vocabulary()
+        return web.json_response({
+            "dimensions": DIMENSIONS,
+            "metrics": {k: {"title": v[0], "kind": v[1]} for k, v in METRICS.items()},
+            "filters": {k: v[0] for k, v in FILTERS.items()},
+            "values": {"dish_groups": names.get("группы", []), "waiters": names.get("сотрудники", []),
+                       "dishes": names.get("блюда", [])},
+            "periods": PERIODS, "parts": PARTS, "when": WHEN,
+            "admin": self._admin(u), "tz": self.svc.tz.key,
+            "can_mail": bool(self.bot) and not u.demo_login,
+        })
+
+    async def templates_list(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        ts = self.svc.book.templates(u.id)
+        ts.sort(key=lambda t: (t.get("owner") != u.id, bool(t.get("builtin")), t["name"]))
+        return web.json_response({"templates": [self._tpl_out(t, u) for t in ts]})
+
+    async def template_save(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        body = await request.json()
+        t = self.svc.book.save_template(u.id, self._admin(u), body, request.match_info.get("id"))
+        return web.json_response({"template": self._tpl_out(t, u)})
+
+    async def template_delete(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        self.svc.book.delete_template(u.id, self._admin(u), request.match_info["id"])
+        return web.json_response({"ok": True})
+
+    async def report_run(self, request: web.Request) -> web.Response:
+        """Собрать отчёт: шаблон (id) или черновик из конструктора (spec); период — из шаблона или date_from/date_to."""
+        u = self.user(request)
+        body = await request.json()
+        spec = self.svc.book.template(str(body["id"]), u.id) if body.get("id") else body.get("spec")
+        if not isinstance(spec, dict):
+            raise web.HTTPBadRequest(text="Нужен шаблон")
+        d1 = d2 = None
+        if body.get("date_from") and body.get("date_to"):
+            d1, d2 = date.fromisoformat(str(body["date_from"])), date.fromisoformat(str(body["date_to"]))
+        elif body.get("period") in PERIODS:
+            d1, d2 = period_dates(body["period"], date.today())
+        deps = [str(d) for d in body.get("departments") or []] or None
+        res, ans = await self.svc.template_answer(spec, d1, d2, deps, store=self.state(u).store, excel=False)
+        return web.json_response(res, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
+
+    def _sub_out(self, s: dict) -> dict:
+        now = datetime.now(self.svc.tz)
+        return {**s, "schedule": describe_schedule(s), "next": when_text(next_run(s, now), now)}
+
+    async def subs_list(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        return web.json_response({"subscriptions": [self._sub_out(s) for s in self.svc.book.subscriptions(u.id)]})
+
+    async def sub_save(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        body = await request.json()
+        s = self.svc.book.save_subscription(u.id, body, request.match_info.get("id"))
+        return web.json_response({"subscription": self._sub_out(s)})
+
+    async def sub_delete(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        self.svc.book.delete_subscription(u.id, request.match_info["id"])
+        return web.json_response({"ok": True})
+
+    async def sub_send(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        if not self.bot or u.demo_login:
+            raise web.HTTPBadRequest(text="Рассылка приходит в Telegram — войдите через Telegram")
+        s = self.svc.book.subscription(request.match_info["id"], u.id)
+        if not s.get("parts"):
+            raise web.HTTPBadRequest(text="Выберите, что присылать")
+        await self.svc.send_mailing(s, datetime.now(self.svc.tz).date())
         return web.json_response({"ok": True})
 
 

@@ -135,6 +135,14 @@ GUIDE: dict[str, dict[str, Any]] = {
                   "почему меньше гостей"],
         "не_путать": "«Почему» не про выручку/чеки/гостей (почему большой фудкост, почему ушёл повар) — other.",
     },
+    "template": {
+        "что": "Сохранённый шаблон отчёта из конструктора — по его названию из списка «шаблоны отчётов».",
+        "фразы": ["пришли мой отчёт «Бар по часам»", "шаблон официанты за неделю", "отчёт выручка по дням за месяц"],
+        "не_путать": "Только если в вопросе есть название шаблона из списка «шаблоны отчётов» (можно примерно, "
+                     "как услышано). «Отчёт за вчера» без названия шаблона — report. Название шаблона — в item, "
+                     "точно как в списке.",
+        "период": "если не назван — вчера",
+    },
 }
 
 # Чего готовые отчёты не умеют — такой вопрос целиком уходит полному ассистенту (intent other).
@@ -186,12 +194,15 @@ EXAMPLES: list[tuple[str, list[dict[str, Any]]]] = [
     ("как там ребай продаётся последние три дня", [{"intent": "dish", "date_from": "2026-03-15",
                                                     "date_to": "2026-03-17", "item": "Стейк рибай"}]),
     ("а чё по кэшу вчера", [{"intent": "paytypes", "date_from": "2026-03-17", "date_to": "2026-03-17"}]),
+    ("пришли шаблон бар по часам за прошлую неделю", [
+        {"intent": "template", "date_from": "2026-03-09", "date_to": "2026-03-15", "item": "Бар по часам"}]),
     ("покажи аню за неделю и кто удалял блюда", [
         {"intent": "waiter", "date_from": "2026-03-11", "date_to": "2026-03-17", "item": "Иванова Анна"},
         {"intent": "deleted", "date_from": "2026-03-11", "date_to": "2026-03-17"}]),
 ]
 # В примерах список названий такой (у вас — свой, он ниже в «СПИСОК НАЗВАНИЙ»)
-EXAMPLES_NAMES = "блюда: Стейк рибай, Цезарь с курицей, Борщ; сотрудники: Иванова Анна, Петров Олег"
+EXAMPLES_NAMES = ("блюда: Стейк рибай, Цезарь с курицей, Борщ; сотрудники: Иванова Анна, Петров Олег; "
+                  "шаблоны отчётов: Бар по часам, Официанты")
 
 
 def _example_json(reqs: list[dict[str, Any]], clarify: str = "") -> str:
@@ -252,8 +263,8 @@ def router_guide() -> str:
               "list — названные рестораны, их названия в restaurants точно как в списке доступных. Для my и chain "
               "restaurants — пустой список.",
               "", "ITEM",
-              "Для dish — название блюда, для waiter — имя сотрудника, как в вопросе (можно в падеже: «Анну», «цезаря»). "
-              "Для остальных — пустая строка.",
+              "Для dish — название блюда, для waiter — имя сотрудника, как в вопросе (можно в падеже: «Анну», «цезаря»), "
+              "для template — название шаблона. Для остальных — пустая строка.",
               "", f"ПРИМЕРЫ (в примерах сегодня {EXAMPLES_TODAY.isoformat()}, среда; {EXAMPLES_NAMES})"]
     for q, reqs in EXAMPLES:
         lines.append(f"«{q}» → {_example_json(reqs)}")
@@ -502,6 +513,7 @@ class QuickAnswers:
         self.escalate_model = os.getenv("ROUTER_ESCALATE_MODEL", os.getenv("CLAUDE_MODEL", "claude-opus-5-5"))
         self.names: dict[str, list[str]] = {}
         self._names_at = 0.0
+        self.book: Any = None            # reports.ReportBook — шаблоны конструктора (ставит Services)
 
     # ---------- настоящие названия: блюда, группы, сотрудники (для понимания голосовых и опечаток)
     async def vocabulary(self, force: bool = False) -> dict[str, list[str]]:
@@ -527,13 +539,19 @@ class QuickAnswers:
             self.names, self._names_at = names, time.monotonic()
         return self.names
 
+    def template_names(self) -> list[str]:
+        return self.book.template_names() if self.book is not None else []
+
     def _names_block(self) -> str:
-        if not any(self.names.values()):
+        tpl = self.template_names()
+        if not any(self.names.values()) and not tpl:
             return "СПИСОК НАЗВАНИЙ: пока не загружен."
         parts = ["СПИСОК НАЗВАНИЙ (как в iiko; сверяй с ним блюда, группы и имена из вопроса)"]
         for key, vals in self.names.items():
             if vals:
                 parts.append(f"{key}: " + "; ".join(vals))
+        if tpl:
+            parts.append("шаблоны отчётов: " + "; ".join(tpl))
         return "\n".join(parts)
 
     def _thinking(self) -> dict:
@@ -610,8 +628,9 @@ class QuickAnswers:
         route = self._one(r, today)
         if route is None:
             return None, f"не разобрать: {json.dumps(r, ensure_ascii=False)[:200]}"
-        if route.intent in ("dish", "waiter"):
-            names = self.names.get("блюда" if route.intent == "dish" else "сотрудники") or []
+        if route.intent in ("dish", "waiter", "template"):
+            names = (self.template_names() if route.intent == "template"
+                     else self.names.get("блюда" if route.intent == "dish" else "сотрудники") or [])
             if names:
                 best, cands = resolve_name(route.item, names)
                 if best:
@@ -635,7 +654,7 @@ class QuickAnswers:
         if cmp and (cmp[0] > cmp[1] or cmp[1] > today or (cmp[1] - cmp[0]).days > 366):
             return None
         item = str(r.get("item") or "").strip()[:100]
-        if intent in ("dish", "waiter") and not item:
+        if intent in ("dish", "waiter", "template") and not item:
             return None
         if intent in ("stock", "on_shift"):
             d1 = d2 = today
@@ -658,7 +677,7 @@ class QuickAnswers:
         "cash": "💵 Кассовые смены", "stock": "📦 Минусовые остатки на складе", "deleted": "🗑 Удаления блюд",
         "on_shift": "🧑‍🍳 Кто сейчас на смене", "paytypes": "💳 Оплаты по типам", "weekdays": "📅 Выручка по дням недели",
         "discounts": "🏷 Скидки", "abc": "🔤 ABC-анализ меню", "dish": "🍽 Блюдо", "waiter": "👤 Сотрудник",
-        "why": "📉 Почему изменилась выручка",
+        "why": "📉 Почему изменилась выручка", "template": "📋 Шаблон",
     }
 
     def describe(self, r: Route, today: date) -> str:
@@ -677,7 +696,7 @@ class QuickAnswers:
         today = today or date.today()
         live = any(r.d2 >= today or r.intent in ("stock", "on_shift") for r in routes)
         key = (tuple(r.key() for r in routes), comment)
-        hit = self._cache.get(key)
+        hit = None if any(r.intent == "template" for r in routes) else self._cache.get(key)   # шаблон могли изменить
         if hit and hit[0] > time.monotonic():
             res = hit[1]
             return QuickResult(res.text, list(res.runs), list(res.attachments), 0.0, routes)
@@ -1080,6 +1099,29 @@ class QuickAnswers:
                                     "средний_чек": x.get("средний_чек"), "допродажи_%": up,
                                     "выручка_раньше": p.get("выручка_со_скидкой"), "средний_чек_раньше": p.get("средний_чек")}
         return head, "\n\n".join(blocks) + f"\n\nСравнение: с {period_name(c1, c2, today)}", facts
+
+    async def _template(self, ctx: ToolContext, r: Route, today: date):
+        """Шаблон из конструктора по названию: сводная таблица текстом + Excel-файл."""
+        from .reports import pivot_text, run_pivot
+        from .services import build_xlsx
+        t = self.book.find_template(r.item) if self.book is not None else None
+        if t is None:
+            names = self.template_names()
+            return ("📋 Шаблон", f"Шаблона «{r.item}» нет." + (f" Есть: {', '.join(names)}." if names else "")
+                    + "\nСвои шаблоны собираются в приложении: «Отчёты» → «Конструктор».", {})
+        own = (t.get("filters") or {}).get("departments")
+        res = await run_pivot(ctx, t, r.d1, r.d2, None if own else list(r.deps))
+        res["result_id"] = ctx.store.add(dict(res))
+        deps = res["подразделения"] if isinstance(res["подразделения"], list) else []
+        head, _, body = pivot_text(res, self._cur(), self._scope(deps), today).partition("\n\n")
+        title = f"{t['name']} {r.d1:%d.%m}–{r.d2:%d.%m.%Y}"
+        try:
+            data = build_xlsx(title, [(t["name"], res)], False)
+            safe = "".join(ch if ch.isalnum() or ch in " -_." else "_" for ch in title).strip()
+            ctx.attachments.append(Attachment("document", data, title, f"{safe}.xlsx"))
+        except Exception as e:
+            log.info("Excel по шаблону не собран: %s", e)
+        return head, body, {}
 
     async def _why(self, ctx: ToolContext, r: Route, today: date):
         """Почему изменилась выручка — всё считает код: эффект чеков и среднего чека, кто дал изменение."""

@@ -133,7 +133,7 @@ export function args(extra = {}, r = range()) {
 // ---------------------------------------------------------------- числа
 const nf = (o) => new Intl.NumberFormat('ru-RU', o);
 const MINUS = '−';
-export const cur = () => state.me?.org.currency || '₽';
+export const cur = () => state.me?.org.currency || '₸';
 export const fmt = {
   int: (v) => (v == null || Number.isNaN(+v) ? '—' : nf({ maximumFractionDigits: 0 }).format(v).replace('-', MINUS)),
   dec: (v, d = 1) => (v == null ? '—' : nf({ minimumFractionDigits: d, maximumFractionDigits: d }).format(v).replace('-', MINUS)),

@@ -414,3 +414,58 @@ td.name { min-width: 150px; }
 .secs-box summary { list-style: none; display: flex; gap: 4px; }
 .secs-box summary::-webkit-details-marker { display: none; }
 .secs-box summary span { color: var(--accent); }
+
+/* ---------------------------------------------------------------- конструктор и рассылка */
+.form { display: grid; gap: 14px; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field > span { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.field input, .field select, .rows select {
+  border: 1px solid var(--rule); background: var(--surface); border-radius: var(--r-ctl); padding: 7px 10px; min-height: 38px; font-size: 15px; width: 100%;
+}
+.field-row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.hint { font-size: 12px; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; cursor: pointer; }
+.chip input { position: absolute; opacity: 0; pointer-events: none; }
+.chip span { padding: 6px 11px; border-radius: 999px; border: 1px solid var(--rule); background: var(--surface); font-size: 14px; color: var(--ink-2); transition: background 120ms, border-color 120ms; }
+.chip input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.chip input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+.rows { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rows select { width: auto; min-height: 34px; font-size: 14px; }
+.row-chip { display: inline-flex; align-items: center; gap: 2px; padding: 4px 4px 4px 11px; border-radius: 999px; background: var(--sunken); font-size: 14px; font-weight: 500; }
+.row-chip button { border: 0; background: transparent; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
+.row-chip button:hover { background: var(--surface); color: var(--ink); }
+.flt { border: 1px solid var(--rule); border-radius: var(--r-ctl); padding: 8px 10px; }
+.flt summary { cursor: pointer; font-size: 14px; color: var(--ink-2); }
+.flt summary span { color: var(--accent); }
+.flt-box { max-height: 220px; overflow: auto; display: grid; margin-top: 6px; }
+.flt-box .check { min-height: 32px; }
+.tpl-list { display: grid; gap: 6px; }
+.tpl-h { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 8px 0 2px; }
+.tpl { text-align: left; border: 1px solid var(--rule); background: var(--surface); border-radius: var(--r-ctl); padding: 9px 12px; display: grid; gap: 2px; }
+.tpl b { font-weight: 600; font-size: 15px; }
+.tpl small { color: var(--muted); font-size: 12.5px; }
+.tpl.on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.tpl:hover { background: var(--sunken); }
+.pivot td.pv-sub { padding-left: 22px; }
+.pivot tr.pv-group td { background: color-mix(in srgb, var(--sunken) 55%, transparent); }
+.pivot tr.pv-total td { border-top: 2px solid var(--rule); }
+.pivot th button { white-space: normal; }
+.sub-list { display: grid; gap: var(--gap); }
+.sub.off { opacity: 0.6; }
+.sub-when { display: flex; gap: 6px; align-items: center; font-size: 14px; color: var(--ink-2); }
+.sub-parts { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+.switch { position: relative; width: 42px; height: 24px; flex: none; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.switch span { position: absolute; inset: 0; border-radius: 12px; background: var(--chart-muted); transition: background 150ms; pointer-events: none; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 150ms var(--ease); box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); }
+.switch input:checked + span { background: var(--positive); }
+.switch input:checked + span::after { transform: translateX(18px); }
+.switch input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (min-width: 900px) { .grid.builder { grid-template-columns: 300px minmax(0, 1fr); } }
+@media (max-width: 899px) {
+  .tpl-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tpl-h { grid-column: 1 / -1; }
+  .tpl small { display: none; }
+  .tpl b { font-size: 14px; }
+}

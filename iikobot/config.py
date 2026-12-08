@@ -19,7 +19,7 @@ class OrgConfig:
     group_name: str = ""
     allowed_departments: list[str] = field(default_factory=list)
     upsell_groups: list[str] = field(default_factory=list)
-    currency: str = "₽"
+    currency: str = "₸"
 
     @classmethod
     def load(cls, path: str | Path) -> "OrgConfig":
@@ -37,7 +37,8 @@ class OrgConfig:
             group_name=data.get("group", {}).get("name", ""),
             allowed_departments=list(data.get("access", {}).get("allowed_departments", [])),
             upsell_groups=list(data.get("analysis", {}).get("upsell_groups", [])),
-            currency=me.get("currency", "₽"),
+            # CURRENCY в .env важнее org.toml
+            currency=os.getenv("CURRENCY", "").strip() or me.get("currency", "₸"),
         )
 
     def describe(self) -> str:

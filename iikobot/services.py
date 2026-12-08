@@ -10,13 +10,17 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo
 
 from .assistant import Answer, Assistant, Conversation
 from .config import Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, result_tables
 from .quick import Clarify, QuickAnswers, Route
+from .reports import PARTS, ReportBook, due, period_dates, pivot_text, run_pivot
+from .tools import Attachment, ResultStore, ToolContext
 from .speech import Transcriber
 from .feedback import FeedbackLog
 from .usage import UsageLog
@@ -69,6 +73,21 @@ class Services:
         self.plans: dict[str, Plan] = {}
         self.conversations: dict[Any, Conversation] = {}
         self.locks: dict[Any, asyncio.Lock] = {}
+        # шаблоны конструктора и рассылки (data/reports.json рядом с базой истории)
+        self.book = ReportBook(os.getenv("REPORTS_PATH")
+                               or Path(os.getenv("DB_PATH", "data/iikobot.db")).parent / "reports.json")
+        self.quick.book = self.book
+        # куда отправлять рассылку: ставит Telegram-бот — sender(чат, ответы, заголовок)
+        self.sender: Callable[[int, list[Answer], str], Awaitable[None]] | None = None
+        self.tz = ZoneInfo(os.getenv("REPORT_TZ", "Europe/Moscow"))
+
+    def admins(self) -> set[int]:
+        """ADMIN_USERS; пусто — все разрешённые пользователи."""
+        ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
+        return ids or set(self.s.telegram_allowed_users)
+
+    def is_admin(self, user: int) -> bool:
+        return user in self.admins()
 
     def _history(self):
         """Своя база истории продаж (DB_ENABLED, по умолчанию включена): прошлые дни — из неё, а не из iiko."""
@@ -93,6 +112,7 @@ class Services:
         if self.history_sync is not None:
             self._tasks.append(asyncio.create_task(self.history_sync.run_forever()))
         self._tasks.append(asyncio.create_task(self._vocabulary_loop()))
+        self._tasks.append(asyncio.create_task(self._mailing_loop()))
 
     async def _vocabulary_loop(self) -> None:
         """Названия блюд и сотрудников — маршрутизатору и распознаванию речи; обновляются каждые 6 часов."""
@@ -307,6 +327,92 @@ class Services:
         }[name]
         return await self._quick_answer(self.conversation(key), Route(intent, d1, d2, self.default_deps()),
                                         str(user if user is not None else key), self.PRESETS[name])
+
+    # ---------------------------------------------------------------- конструктор и рассылка
+    async def template_answer(self, tpl: dict, d1: date | None = None, d2: date | None = None,
+                              departments: list[str] | None = None, store: ResultStore | None = None,
+                              excel: bool = True, today: date | None = None) -> tuple[dict, Answer]:
+        """Отчёт по шаблону конструктора: результат (для экрана и выгрузок) и ответ для Telegram (+ Excel).
+        Без ИИ: всё считает код."""
+        today = today or date.today()
+        if d1 is None or d2 is None:
+            d1, d2 = period_dates(tpl.get("period", "yesterday"), today)
+        ctx = ToolContext(iiko=self.iiko, org=self.s.org, store=store or ResultStore())
+        if not departments and not (tpl.get("filters") or {}).get("departments"):
+            departments = self.default_deps()
+        res = await run_pivot(ctx, tpl, d1, d2, departments)
+        res["result_id"] = ctx.store.add(dict(res))
+        deps = res["подразделения"] if isinstance(res["подразделения"], list) else []
+        text = pivot_text(res, self.s.org.currency, self.quick._scope(deps), today)
+        atts = []
+        if excel:
+            title = f"{tpl.get('name', 'Отчёт')} {d1:%d.%m}–{d2:%d.%m.%Y}"
+            data = await asyncio.to_thread(build_xlsx, title, [(tpl.get("name", "Отчёт"), res)], self.s.demo)
+            safe = "".join(ch if ch.isalnum() or ch in " -_." else "_" for ch in title).strip()
+            atts.append(Attachment("document", data, title, f"{safe}.xlsx"))
+        return res, Answer(text, ctx.runs, atts, kind="quick")
+
+    async def mailing_answers(self, sub: dict, today: date | None = None) -> list[Answer]:
+        """Что прислать по рассылке: выбранные части готового отчёта одним сообщением и шаблоны — отдельными."""
+        today = today or date.today()
+        d1, d2 = period_dates(sub.get("period", "yesterday"), today)
+        deps = list(sub.get("departments") or []) or self.default_deps()
+        out: list[Answer] = []
+        intents = [p for p in sub.get("parts", []) if p in PARTS]
+        if intents:
+            routes = [Route(i, today, today, deps) if i in ("stock", "on_shift") else Route(i, d1, d2, deps)
+                      for i in intents]
+            try:
+                res = await self.quick.answer(routes, today)
+                out.append(Answer(res.text, res.runs, res.attachments, kind="quick", cost=res.cost))
+                self.usage.record(str(sub.get("owner")), "quick", res.cost, self.quick.model, "рассылка: " + sub["name"])
+            except Exception as e:
+                log.exception("рассылка %s", sub.get("id"))
+                out.append(Answer(f"Не получилось собрать отчёт: {e}", [], kind="quick"))
+        for p in sub.get("parts", []):
+            if not p.startswith("tpl:"):
+                continue
+            try:
+                tpl = self.book.template(p[4:])
+                own = (tpl.get("filters") or {}).get("departments")
+                res, ans = await self.template_answer(tpl, d1, d2, None if own else deps,
+                                                      excel=bool(sub.get("excel")), today=today)
+                if sub.get("sheets") and self.sheets.configured:
+                    url = await self.sheets.export(f"{tpl['name']} {d1:%d.%m}–{d2:%d.%m.%Y}"
+                                                   + (" (ДЕМО)" if self.s.demo else ""),
+                                                   sheets_blocks([(tpl["name"], res)]))
+                    ans.links.append(f"📄 Google Таблица: {url}")
+                out.append(ans)
+            except Exception as e:
+                log.exception("рассылка %s, шаблон %s", sub.get("id"), p)
+                out.append(Answer(f"Шаблон не собран: {e}", [], kind="quick"))
+        return out
+
+    async def send_mailing(self, sub: dict, today: date | None = None) -> None:
+        if self.sender is None:
+            raise RuntimeError("Рассылка работает через Telegram-бота — он не запущен")
+        try:
+            answers = await self.mailing_answers(sub, today)
+        except Exception as e:
+            log.exception("рассылка %s", sub.get("id"))
+            answers = [Answer(f"Не получилось собрать рассылку: {e}", [], kind="quick")]
+        await self.sender(int(sub["chat"]), answers, f"📬 {sub['name']}")
+
+    async def _mailing_loop(self) -> None:
+        """Раз в 20 секунд: какие рассылки пора прислать (по REPORT_TZ). Пропущенную из-за перезапуска
+        пришлёт, если с её времени прошло не больше 3 часов. Одна рассылка — не больше раза в день."""
+        while True:
+            await asyncio.sleep(20)
+            if self.sender is None:
+                continue
+            now = datetime.now(self.tz)
+            for sub in self.book.subscriptions():
+                key = due(sub, now)
+                if key:
+                    self.book.mark_sent(sub["id"], key)      # отмечаем до отправки — без дублей
+                    log.info("рассылка «%s» для %s", sub["name"], sub["chat"])
+                    self._tasks.append(asyncio.create_task(self.send_mailing(sub, now.date())))
+            self._tasks = [t for t in self._tasks if not t.done()]
 
     async def execute_action(self, user_id: int, a: PendingAction, confirm: bool, conv: Conversation) -> ActionResult:
         """Выполняет (или отменяет) подготовленное изменение в iiko. Пишет журнал и заметку в разговор."""

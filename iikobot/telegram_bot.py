@@ -8,7 +8,7 @@ import os
 import secrets
 from collections import OrderedDict
 from datetime import datetime, timedelta  # noqa: F401
-from typing import Any
+from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
@@ -20,6 +20,8 @@ from aiogram.types import (BotCommand, BotCommandScopeChat, BufferedInputFile, C
 from .assistant import Answer, Conversation
 from .config import Settings
 from .inbox import Inbox
+from .reports import (PARTS, PERIODS, WD_SHORT, WHEN, describe_schedule, describe_spec,
+                      next_run, parse_time, period_dates, when_text)
 from .services import Services
 from .speech import SpeechError
 
@@ -34,8 +36,10 @@ HELP = (
     "• Как продаётся рибай за неделю?\n"
     "• Сравни ноябрь с октябрём\n\n"
     "Сложнее тоже можно: советы, графики, выгрузка в таблицу.\n\n"
-    "/day /week /month — готовые отчёты · /app — дашборды · /new — новый разговор"
+    "/day /week /month — готовые отчёты · /reports — мои шаблоны · /mailing — рассылка по расписанию · "
+    "/app — дашборды · /new — новый разговор"
 )
+TIMES = ["07:00", "08:00", "09:00", "09:30", "10:00", "11:00", "12:00", "18:00", "20:00", "22:00", "23:00", "23:30"]
 HELP_ADMIN = "\n\nДля администратора: /usage — расходы на ИИ · /misunderstood — что бот понял не так"
 
 QUICK = {
@@ -80,6 +84,8 @@ class IikoBot:
         self.confirm = os.getenv("CONFIRM_REQUESTS", "true").lower() not in ("0", "false", "no")
         self._pending: dict[int, str] = {}   # чат → план, который ждёт кнопку
         self._adding: dict[int, str] = {}    # чат → план, к которому дописывают («➕ Добавить»)
+        self._await_time: dict[int, str] = {}   # чат → рассылка, для которой ждём время текстом
+        self.svc.sender = self.deliver
         self._register()
 
     def web_url(self) -> str:
@@ -94,8 +100,7 @@ class IikoBot:
 
     def admins(self) -> set[int]:
         """ADMIN_USERS; пусто — все разрешённые пользователи."""
-        ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
-        return ids or set(self.s.telegram_allowed_users)
+        return self.svc.admins()
 
     def help_keyboard(self) -> InlineKeyboardMarkup:
         b = [InlineKeyboardButton(text=t, callback_data=f"ask:{k}") for k, t in self.svc.PRESETS.items()]
@@ -110,8 +115,10 @@ class IikoBot:
 
     # ------------------------------------------------------------ ответ
     async def answer(self, chat_id: int, question: str, reply_to: Message | None = None,
-                     report: str | None = None, preset: str | None = None) -> None:
-        """Вопрос → ответ. report=day/week/month — готовый отчёт руководителю без вопроса ИИ."""
+                     report: str | None = None, preset: str | None = None,
+                     job: Callable[[], Awaitable[Answer | list[Answer]]] | None = None) -> None:
+        """Вопрос → ответ. report=day/week/month — готовый отчёт руководителю без вопроса ИИ;
+        job — любой готовый отчёт (шаблон, рассылка «прислать сейчас»)."""
         lock = self.svc.lock(chat_id)
         if lock.locked() and reply_to:
             await reply_to.answer("Ещё отвечаю на предыдущий вопрос — отвечу и на этот следом.")
@@ -123,7 +130,9 @@ class IikoBot:
 
             t = asyncio.create_task(typing())
             try:
-                if preset:
+                if job:
+                    ans = await job()
+                elif preset:
                     ans = await self.svc.preset(chat_id, preset)
                 elif report:
                     ans = await self.svc.report(chat_id, report)
@@ -131,7 +140,15 @@ class IikoBot:
                     ans = await self.svc.ask(chat_id, question)
             finally:
                 t.cancel()
-            await self.send(chat_id, ans)
+            for a in (ans if isinstance(ans, list) else [ans]):
+                await self.send(chat_id, a)
+
+    async def deliver(self, chat_id: int, answers: list[Answer], title: str = "") -> None:
+        """Рассылка: заголовок и ответы."""
+        if title:
+            await self.bot.send_message(chat_id, title)
+        for a in answers:
+            await self.send(chat_id, a)
 
     # ------------------------------------------------------------ подтверждение «Сделать?»
     @staticmethod
@@ -223,7 +240,8 @@ class IikoBot:
 
     async def send(self, chat_id: int, ans: Answer) -> None:
         for a in ans.attachments:
-            await self.bot.send_photo(chat_id, BufferedInputFile(a.data, "chart.png"), caption=a.caption or None)
+            if a.kind == "photo":
+                await self.bot.send_photo(chat_id, BufferedInputFile(a.data, "chart.png"), caption=a.caption or None)
         extra = list(ans.links)
         if self.s.demo:
             extra.append("🧪 демо-данные")
@@ -248,6 +266,255 @@ class IikoBot:
             ]])
             await self.bot.send_message(chat_id, a.summary()[:4000] + "\n\nПодтверждение действует 15 минут.",
                                         reply_markup=kb, disable_web_page_preview=True)
+        for a in ans.attachments:
+            if a.kind == "document":
+                await self.send_document(chat_id, a.data, a.filename or "report.xlsx",
+                                         "📎 " + a.caption + (" · ДЕМО-ДАННЫЕ" if self.s.demo else ""))
+
+    # ------------------------------------------------------------ шаблоны конструктора
+    def _builder_button(self) -> list[InlineKeyboardButton]:
+        url = self.web_url()
+        if not url.startswith("https://"):
+            return []
+        return [InlineKeyboardButton(text="🛠 Конструктор отчётов", web_app=WebAppInfo(url=url + "/#/reports?tab=builder"))]
+
+    def templates_menu(self, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+        ts = self.svc.book.templates(uid)
+        ts.sort(key=lambda t: (t.get("owner") != uid, bool(t.get("builtin")), t["name"]))
+        b = [InlineKeyboardButton(text=("👤 " if t.get("owner") == uid else "") + t["name"][:40], callback_data=f"rt:{t['id']}")
+             for t in ts]
+        rows = [b[i:i + 2] for i in range(0, len(b), 2)]
+        if self._builder_button():
+            rows.append(self._builder_button())
+        text = ("📋 Шаблоны отчётов\n\nВыберите шаблон — пришлю таблицу и Excel. 👤 — ваши, остальные общие.\n"
+                "Собрать свой (строки, показатели, фильтры) — в приложении: «Отчёты» → «Конструктор».\n"
+                "Можно и словами: «пришли отчёт Официанты за прошлую неделю».")
+        return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def template_periods(self, tpl: dict) -> tuple[str, InlineKeyboardMarkup]:
+        own = PERIODS[tpl.get("period", "yesterday")].lower()
+        rows = [[InlineKeyboardButton(text=f"▶️ Как в шаблоне: {own}", callback_data=f"rp:{tpl['id']}:-")]]
+        b = [InlineKeyboardButton(text=t, callback_data=f"rp:{tpl['id']}:{k}") for k, t in PERIODS.items()]
+        rows += [b[i:i + 2] for i in range(0, len(b), 2)]
+        rows.append([InlineKeyboardButton(text="« Все шаблоны", callback_data="rb")])
+        return f"📋 {tpl['name']}\n{describe_spec(tpl)}\n\nЗа какой период?", InlineKeyboardMarkup(inline_keyboard=rows)
+
+    # ------------------------------------------------------------ рассылка
+    def _now(self) -> datetime:
+        return datetime.now(self.svc.tz)
+
+    def _parts_text(self, sub: dict) -> list[str]:
+        ts = self.svc.book.all_templates()
+        out = []
+        for p in sub.get("parts", []):
+            if p in PARTS:
+                out.append(PARTS[p])
+            elif p.startswith("tpl:") and p[4:] in ts:
+                out.append("📋 " + ts[p[4:]]["name"])
+        return out
+
+    def mailing_menu(self, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+        subs = self.svc.book.subscriptions(uid)
+        now = self._now()
+        if not subs:
+            text = ("📬 Рассылка отчётов\n\nПока рассылок нет. Нажмите «➕ Новая рассылка» — и выберите, что присылать "
+                    "(выручку, кассовые смены, кто на смене, полный отчёт, свои шаблоны), в какие дни и во сколько.")
+        else:
+            lines = ["📬 Ваши рассылки\n"]
+            for s in subs:
+                lines.append(f"{'🟢' if s['enabled'] else '⏸'} {s['name']} — {describe_schedule(s)}")
+                lines.append("   " + (", ".join(self._parts_text(s)) or "ничего не выбрано"))
+                lines.append(f"   следующая: {when_text(next_run(s, now), now)}\n")
+            lines.append(f"Время — {self.svc.tz.key}. Нажмите на рассылку, чтобы изменить.")
+            text = "\n".join(lines)
+        rows = [[InlineKeyboardButton(text=f"{'🟢' if s['enabled'] else '⏸'} {s['name']} · {s['time']}",
+                                      callback_data=f"ms:{s['id']}")] for s in subs]
+        rows.append([InlineKeyboardButton(text="➕ Новая рассылка", callback_data="mn")])
+        return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def mailing_card(self, sub: dict) -> tuple[str, InlineKeyboardMarkup]:
+        now = self._now()
+        parts = self._parts_text(sub)
+        deps = ", ".join(sub.get("departments") or []) or self.svc.quick._scope(self.svc.default_deps())
+        text = (f"📬 {sub['name']}\n\n"
+                f"Статус: {'🟢 включена' if sub['enabled'] else '⏸ выключена'}\n"
+                f"Когда: {describe_schedule(sub)}\n"
+                f"Рестораны: {deps}\n"
+                f"Что присылать:\n" + ("\n".join(f"• {p}" for p in parts) or "• ничего — выберите в «🧩 Что присылать»")
+                + f"\nExcel к шаблонам: {'да' if sub.get('excel') else 'нет'}\n\n"
+                f"Следующая: {when_text(next_run(sub, now), now)}")
+        sid = sub["id"]
+        kb = [
+            [InlineKeyboardButton(text="⏸ Выключить" if sub["enabled"] else "▶️ Включить", callback_data=f"mt:{sid}")],
+            [InlineKeyboardButton(text="🧩 Что присылать", callback_data=f"mc:{sid}"),
+             InlineKeyboardButton(text="⏰ Когда", callback_data=f"mw:{sid}")],
+            [InlineKeyboardButton(text="📅 За какой период", callback_data=f"mp:{sid}"),
+             InlineKeyboardButton(text=f"📎 Excel: {'да' if sub.get('excel') else 'нет'}", callback_data=f"mx:{sid}")],
+            [InlineKeyboardButton(text="📨 Прислать сейчас", callback_data=f"mr:{sid}"),
+             InlineKeyboardButton(text="🗑 Удалить", callback_data=f"md:{sid}")],
+            [InlineKeyboardButton(text="« Все рассылки", callback_data="ml")],
+        ]
+        return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+    def mailing_parts(self, sub: dict, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+        sid, on = sub["id"], set(sub.get("parts", []))
+        mark = lambda k: "✅ " if k in on else "▫️ "   # noqa: E731
+        b = [InlineKeyboardButton(text=mark(k) + t, callback_data=f"mC:{sid}:{k}") for k, t in PARTS.items()]
+        rows = [b[i:i + 2] for i in range(0, len(b), 2)]
+        for t in self.svc.book.templates(uid):
+            k = f"tpl:{t['id']}"
+            rows.append([InlineKeyboardButton(text=mark(k) + "📋 " + t["name"][:40], callback_data=f"mC:{sid}:{k}")])
+        rows.append([InlineKeyboardButton(text="✔️ Готово", callback_data=f"ms:{sid}")])
+        return (f"🧩 Что присылать в «{sub['name']}»\n\nОтметьте нужное. Части отчёта придут одним сообщением, "
+                "шаблоны (📋) — отдельными таблицами. «Полный отчёт» уже включает выручку, топ блюд, официантов, "
+                "кассу, удаления и склад."), InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def mailing_when(self, sub: dict) -> tuple[str, InlineKeyboardMarkup]:
+        sid = sub["id"]
+        dot = lambda ok: "● " if ok else ""   # noqa: E731
+        rows = [[InlineKeyboardButton(text=dot(sub["when"] == k) + WHEN[k], callback_data=f"mW:{sid}:{k}")
+                 for k in ("daily", "weekdays", "monthly")]]
+        rows.append([InlineKeyboardButton(text=dot(sub["when"] == "weekly" and sub.get("weekday") == i) + WD_SHORT[i],
+                                          callback_data=f"mW:{sid}:w{i}") for i in range(7)])
+        tb = [InlineKeyboardButton(text=dot(sub["time"] == t) + t, callback_data=f"mT:{sid}:{t.replace(':', '')}")
+              for t in TIMES]
+        rows += [tb[i:i + 4] for i in range(0, len(tb), 4)]
+        rows.append([InlineKeyboardButton(text="✔️ Готово", callback_data=f"ms:{sid}")])
+        return (f"⏰ Когда присылать «{sub['name']}»\n\nСейчас: {describe_schedule(sub)}.\n"
+                "Дни: каждый день, по будням, 1-го числа или раз в неделю (пн…вс).\n"
+                "Время: кнопкой или напишите своё в чат, например 8:45."), InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def mailing_period(self, sub: dict) -> tuple[str, InlineKeyboardMarkup]:
+        sid = sub["id"]
+        b = [InlineKeyboardButton(text=("● " if sub["period"] == k else "") + t, callback_data=f"mP:{sid}:{k}")
+             for k, t in PERIODS.items()]
+        rows = [b[i:i + 2] for i in range(0, len(b), 2)]
+        rows.append([InlineKeyboardButton(text="✔️ Готово", callback_data=f"ms:{sid}")])
+        return ("📅 За какой период считать\n\nОбычно: ежедневная рассылка — «вчера», еженедельная — «прошлая неделя», "
+                "ежемесячная — «прошлый месяц». «Кто на смене» и «склад» всегда на момент отправки."), \
+            InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def _show(self, c: CallbackQuery, view: tuple[str, InlineKeyboardMarkup]) -> None:
+        try:
+            await c.message.edit_text(view[0], reply_markup=view[1], disable_web_page_preview=True)
+        except Exception as e:          # «message is not modified» и т.п.
+            if "not modified" not in str(e):
+                await self.bot.send_message(c.message.chat.id, view[0], reply_markup=view[1])
+
+    async def on_report_button(self, c: CallbackQuery) -> None:
+        """Кнопки шаблонов (rt/rp/rb) и рассылки (m…)."""
+        uid, chat = c.from_user.id, c.message.chat.id
+        data = c.data or ""
+        cmd, _, rest = data.partition(":")
+        book = self.svc.book
+        try:
+            if cmd == "rb":
+                await c.answer()
+                await self._show(c, self.templates_menu(uid))
+            elif cmd == "rt":
+                await c.answer()
+                await self._show(c, self.template_periods(book.template(rest, uid)))
+            elif cmd == "rp":
+                tid, _, per = rest.partition(":")
+                tpl = book.template(tid, uid)
+                await c.answer("Собираю…")
+                d1 = d2 = None
+                if per in PERIODS:
+                    d1, d2 = period_dates(per, datetime.now(self.svc.tz).date())
+                await self.answer(chat, "", job=lambda: self._template_job(tpl, d1, d2))
+            elif cmd == "ml":
+                await c.answer()
+                await self._show(c, self.mailing_menu(uid))
+            elif cmd == "mn":
+                n = len(book.subscriptions(uid))
+                sub = book.save_subscription(uid, {"name": "Утренний отчёт" if not n else f"Рассылка {n + 1}",
+                                                   "when": "daily", "time": "09:30", "period": "yesterday",
+                                                   "parts": ["report"]}, chat=chat)
+                await c.answer("Создал: каждый день в 09:30 — полный отчёт за вчера. Измените, что нужно.",
+                               show_alert=True)
+                await self._show(c, self.mailing_card(sub))
+            else:
+                sid, _, arg = rest.partition(":")
+                sub = book.subscription(sid, uid)
+                save = lambda **kw: book.save_subscription(uid, kw, sid)   # noqa: E731
+                if cmd == "ms":
+                    self._await_time.pop(chat, None)
+                    await c.answer()
+                    await self._show(c, self.mailing_card(sub))
+                elif cmd == "mt":
+                    sub = save(enabled=not sub["enabled"])
+                    await c.answer("Включена" if sub["enabled"] else "Выключена")
+                    await self._show(c, self.mailing_card(sub))
+                elif cmd == "mx":
+                    sub = save(excel=not sub.get("excel"))
+                    await c.answer()
+                    await self._show(c, self.mailing_card(sub))
+                elif cmd == "mc":
+                    await c.answer()
+                    await self._show(c, self.mailing_parts(sub, uid))
+                elif cmd == "mC":
+                    parts = list(sub.get("parts", []))
+                    parts = [p for p in parts if p != arg] if arg in parts else parts + [arg]
+                    if arg == "report":            # полный отчёт уже содержит итоги, блюда, официантов, кассу…
+                        parts = [p for p in parts if p not in ("summary", "dishes", "waiters", "cash", "deleted", "stock")
+                                 ] if "report" in parts else parts
+                    sub = save(parts=parts)
+                    await c.answer()
+                    await self._show(c, self.mailing_parts(sub, uid))
+                elif cmd == "mw":
+                    self._await_time[chat] = sid
+                    await c.answer()
+                    await self._show(c, self.mailing_when(sub))
+                elif cmd == "mW":
+                    if arg.startswith("w"):
+                        sub = save(when="weekly", weekday=int(arg[1:]),
+                                   period="prev_week" if sub["period"] == "yesterday" else sub["period"])
+                    else:
+                        per = sub["period"]
+                        if arg == "monthly" and per in ("yesterday", "prev_week"):
+                            per = "prev_month"
+                        elif arg in ("daily", "weekdays") and per in ("prev_week", "prev_month"):
+                            per = "yesterday"
+                        sub = save(when=arg, period=per)
+                    await c.answer()
+                    await self._show(c, self.mailing_when(sub))
+                elif cmd == "mT":
+                    sub = save(time=f"{arg[:2]}:{arg[2:]}")
+                    await c.answer(f"Время: {sub['time']}")
+                    await self._show(c, self.mailing_when(sub))
+                elif cmd == "mp":
+                    await c.answer()
+                    await self._show(c, self.mailing_period(sub))
+                elif cmd == "mP":
+                    sub = save(period=arg)
+                    await c.answer()
+                    await self._show(c, self.mailing_period(sub))
+                elif cmd == "mr":
+                    if not sub.get("parts"):
+                        await c.answer("Сначала выберите, что присылать", show_alert=True)
+                        return
+                    await c.answer("Собираю…")
+                    await self.answer(chat, "", job=lambda: self._mailing_job(sub))
+                elif cmd == "md":
+                    await c.answer()
+                    await self._show(c, (f"Удалить рассылку «{sub['name']}»?", InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="🗑 Да, удалить", callback_data=f"mD:{sid}"),
+                        InlineKeyboardButton(text="Отмена", callback_data=f"ms:{sid}")]])))
+                elif cmd == "mD":
+                    book.delete_subscription(uid, sid)
+                    await c.answer("Удалена")
+                    await self._show(c, self.mailing_menu(uid))
+                else:
+                    await c.answer()
+        except (ValueError, PermissionError) as e:     # ToolInputError — тоже ValueError
+            await c.answer(str(e)[:190], show_alert=True)
+
+    async def _template_job(self, tpl: dict, d1: Any, d2: Any) -> Answer:
+        _, ans = await self.svc.template_answer(tpl, d1, d2, today=datetime.now(self.svc.tz).date())
+        return ans
+
+    async def _mailing_job(self, sub: dict) -> list[Answer]:
+        return await self.svc.mailing_answers(sub, datetime.now(self.svc.tz).date())
 
     # ------------------------------------------------------------ обработчики
     def _register(self) -> None:
@@ -304,6 +571,27 @@ class IikoBot:
             cmd = (m.text or "").split()[0].lstrip("/").split("@")[0]
             self.conversations.pop(m.chat.id, None)  # быстрый отчёт — с чистого листа
             await self.answer(m.chat.id, QUICK[cmd], reply_to=m, report=cmd)
+
+        @dp.message(Command("reports"))
+        async def on_reports(m: Message) -> None:
+            if not self.allowed(m):
+                return
+            text, kb = self.templates_menu(m.from_user.id)
+            await m.answer(text, reply_markup=kb)
+
+        @dp.message(Command("mailing"))
+        async def on_mailing(m: Message) -> None:
+            if not self.allowed(m):
+                return
+            text, kb = self.mailing_menu(m.from_user.id)
+            await m.answer(text, reply_markup=kb)
+
+        @dp.callback_query(F.data.regexp(r"^(r[tpb]|m[a-zA-Z])(:|$)"))
+        async def on_report_cb(c: CallbackQuery) -> None:
+            if c.from_user.id not in self.s.telegram_allowed_users or not c.message:
+                await c.answer("Нет доступа", show_alert=True)
+                return
+            await self.on_report_button(c)
 
         @dp.message(Command("usage"))
         async def on_usage(m: Message) -> None:
@@ -437,6 +725,20 @@ class IikoBot:
             if not self.allowed(m):
                 await m.answer("Нет доступа.")
                 return
+            sid = self._await_time.get(m.chat.id)
+            if sid and len(m.text or "") <= 12:            # своё время для рассылки: «8:45»
+                t = parse_time(m.text)
+                if t:
+                    self._await_time.pop(m.chat.id, None)
+                    try:
+                        sub = self.svc.book.save_subscription(m.from_user.id, {"time": t}, sid)
+                    except (ValueError, PermissionError) as e:
+                        await m.answer(str(e))
+                        return
+                    text, kb = self.mailing_card(sub)
+                    await m.answer(f"⏰ Время: {t}\n\n" + text, reply_markup=kb)
+                    return
+            self._await_time.pop(m.chat.id, None)
             self.inbox.add(m.chat.id, m.text or "")
 
     # ------------------------------------------------------------ ежедневный отчёт
@@ -449,6 +751,11 @@ class IikoBot:
         chats = [int(x) for x in os.getenv("DAILY_REPORT_CHATS", "").replace(" ", "").split(",") if x] \
             or sorted(self.s.telegram_allowed_users)
         custom = os.getenv("DAILY_REPORT_PROMPT", "").strip()   # свой текст — тогда отвечает полный ассистент
+        if not custom:
+            # обычный утренний отчёт теперь — рассылка, которую каждый меняет кнопками (/mailing)
+            if self.svc.book.migrate_daily(at, chats):
+                log.info("DAILY_REPORT_TIME перенесён в рассылки (/mailing) для %s", chats)
+            return
         log.info("Ежедневный отчёт в %s (%s) для %s", at, tz, chats)
         while True:
             now = datetime.now(tz)
@@ -485,6 +792,8 @@ class IikoBot:
             BotCommand(command="day", description="Отчёт за вчера"),
             BotCommand(command="week", description="Отчёт за прошлую неделю"),
             BotCommand(command="month", description="Отчёт за текущий месяц"),
+            BotCommand(command="reports", description="Шаблоны отчётов"),
+            BotCommand(command="mailing", description="Рассылка по расписанию"),
             BotCommand(command="app", description="Дашборды и отчёты"),
             BotCommand(command="new", description="Новый разговор"),
             BotCommand(command="help", description="Что я умею"),

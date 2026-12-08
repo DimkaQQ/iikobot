@@ -20,6 +20,7 @@ from datetime import date, timedelta
 from .config import OrgConfig
 from .demo import MENU, WAITERS
 from .quick import Clarify, QuickAnswers
+from .reports import ReportBook
 
 # фраза → ожидаемые отчёты (порядок не важен), блюдо/сотрудник (если есть), период (если важно)
 CASES: list[tuple[str, list[str], str | None, str | None]] = [
@@ -65,6 +66,9 @@ CASES: list[tuple[str, list[str], str | None, str | None]] = [
     ("эбиси анализ меню за месяц", ["abc"], None, None),
     ("слушай а кто вышел сегодня на работу и касса норм вчера была", ["on_shift", "cash"], None, None),
     ("пиковые часы вчера и сколько гостей было", ["hours", "summary"], None, "yesterday"),
+    # шаблоны конструктора по названию
+    ("пришли отчёт официанты за прошлую неделю", ["template"], "Официанты", "prev_week"),
+    ("скинь шаблон выручка по часам за вчера", ["template"], "Выручка по часам", "yesterday"),
     # уходит полному ассистенту
     ("что сделать чтобы поднять средний чек", ["other"], None, None),
     ("нарисуй график выручки по дням за месяц", ["other"], None, None),
@@ -106,6 +110,7 @@ async def run(model: str, escalate: bool, limit: int | None, effort: str | None 
     qa.names = {"блюда": [m[0] for m in MENU], "группы": sorted({m[1] for m in MENU}),
                 "сотрудники": [w for k in ("Ресторан А", "Ресторан Б") for w in WAITERS[k]]}
     qa._names_at = time.monotonic()
+    qa.book = ReportBook("/nonexistent/reports.json")     # только встроенные шаблоны, ничего не пишется
     today = date.today()
     sem = asyncio.Semaphore(4)
     cases = CASES[:limit] if limit else CASES
@@ -124,7 +129,7 @@ async def run(model: str, escalate: bool, limit: int | None, effort: str | None 
         if sorted(got) != sorted(want):
             problems.append(f"отчёты {got}, ждали {want}")
         if res and item:
-            items = [r.item for r in res if r.intent in ("dish", "waiter")]
+            items = [r.item for r in res if r.intent in ("dish", "waiter", "template")]
             if item not in items:
                 problems.append(f"название {items}, ждали «{item}»")
         if res and per:

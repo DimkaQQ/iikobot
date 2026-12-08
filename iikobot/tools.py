@@ -81,9 +81,10 @@ class ResultStore:
 
 @dataclass
 class Attachment:
-    kind: str          # "photo"
+    kind: str          # "photo" — картинка, "document" — файл (Excel)
     data: bytes
     caption: str
+    filename: str = ""
 
 
 @dataclass

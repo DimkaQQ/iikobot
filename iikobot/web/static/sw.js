@@ -2,7 +2,7 @@
 // (последние ответы приложение хранит само и показывает с пометкой «нет связи»).
 const VERSION = '__V__';
 const SHELL = `shell-${VERSION}`;
-const ASSETS = ['/', '/assets/app.css?v=__V__', '/assets/js/app.js?v=__V__', '/assets/js/core.js', '/assets/js/views.js',
+const ASSETS = ['/', '/assets/app.css?v=__V__', '/assets/js/app.js?v=__V__', '/assets/js/core.js', '/assets/js/views.js', '/assets/js/reports.js',
   '/assets/vendor/charts.js?v=__V__', '/assets/fonts/onest-cyrillic-wght-normal.woff2', '/assets/fonts/onest-latin-wght-normal.woff2',
   '/assets/icons/icon.svg', '/assets/icons/icon-192.png', '/manifest.webmanifest'];
 

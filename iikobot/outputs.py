@@ -36,7 +36,7 @@ def result_tables(data: dict[str, Any]) -> list[tuple[str, list[dict[str, Any]]]
     tables: list[tuple[str, list[dict[str, Any]]]] = []
     params: list[dict[str, Any]] = []
     for k, v in data.items():
-        if k == "result_id":
+        if k == "result_id" or k.startswith("_"):     # служебное (_pivot — разметка для экрана)
             continue
         if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
             tables.append((k, [_flat(x) for x in v]))

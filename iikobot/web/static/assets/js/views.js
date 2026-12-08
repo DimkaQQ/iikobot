@@ -508,10 +508,19 @@ const TEMPLATES = [
   ['custom', 'Свой набор', 'Выберите разделы сами', []],
 ];
 
-export async function reports(root) {
+export async function reports(root, q) {
   const me = state.me, r = range();
+  const tab = q?.get('tab') || 'ready';
+  const tabsHTML = `<nav class="tabs" aria-label="Отчёты">${[['ready', 'Готовые', ''], ['builder', 'Конструктор', '?tab=builder'], ['mailing', 'Рассылка', '?tab=mailing']].map(([k, t, h]) => `<a href="#/reports${h}" ${k === tab ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+  if (tab === 'builder' || tab === 'mailing') {
+    const sub = tab === 'builder' ? 'Строки, показатели и фильтры — как сводные отчёты в iiko. Собирается кодом, без ИИ: быстро и бесплатно.' : 'Отчёты сами приходят в Telegram по расписанию.';
+    root.innerHTML = `${head('Отчёты', esc(sub))}${tabsHTML}<div id="sub">${skeleton(4, true)}</div>`;
+    const R = await import('./reports.js');
+    try { await R[tab]($(root, '#sub'), q); } catch (e) { $(root, '#sub').innerHTML = errorHTML(e); }
+    return;
+  }
   let tpl = sessionStorage.getItem('iikobot.tpl') || 'chain';
-  root.innerHTML = `${head('Отчёты', `${esc(scopeLabel())}, ${esc(fmtRange(r))} — данные берутся из iiko в момент формирования`)}
+  root.innerHTML = `${head('Отчёты', `${esc(scopeLabel())}, ${esc(fmtRange(r))} — данные берутся из iiko в момент формирования`)}${tabsHTML}
     <div class="grid two">
       <section><h2 class="section-title" style="margin-top:0">Что собрать</h2><div class="choice" id="tpls">${TEMPLATES.map(([k, t, s]) => `<label><input type="radio" name="tpl" value="${k}" ${k === tpl ? 'checked' : ''}><span><b>${esc(t)}</b><small>${esc(s)}</small></span></label>`).join('')}</div></section>
       <section><details id="secs-box" class="secs-box"><summary class="section-title" style="margin-top:0;cursor:pointer">Разделы: <span id="secs-n"></span></summary><div class="choice" id="secs"></div></details></section>
