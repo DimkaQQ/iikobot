@@ -146,7 +146,7 @@ def test_schedule():
 def test_old_daily_setting_becomes_subscription(tmp_path):
     book = ReportBook(tmp_path / "r.json")
     assert book.migrate_daily("9:15", [1, 2])
-    subs = book.subscriptions()
+    subs = sorted(book.subscriptions(), key=lambda s: s["owner"])
     assert [(s["owner"], s["time"], s["parts"]) for s in subs] == [(1, "09:15", ["report"]), (2, "09:15", ["report"])]
     assert not book.migrate_daily("9:15", [1, 2]) and len(book.subscriptions()) == 2     # только один раз
 
