@@ -19,7 +19,7 @@ from datetime import date, timedelta
 
 from .config import OrgConfig
 from .demo import MENU, WAITERS
-from .quick import Clarify, QuickAnswers
+from .quick import Chat, Clarify, QuickAnswers
 from .reports import ReportBook
 
 # фраза → ожидаемые отчёты (порядок не важен), блюдо/сотрудник (если есть), период (если важно)
@@ -79,8 +79,12 @@ CASES: list[tuple[str, list[str], str | None, str | None]] = [
     ("выгрузи продажи в гугл таблицу", ["other"], None, None),
     ("поставь цезарь в стоп-лист", ["other"], None, None),
     ("сколько осталось лосося на складе", ["other"], None, None),
-    ("привет", ["other"], None, None),
     ("какая доля выручки за прошлую неделю пришлась на выходные", ["other"], None, None),
+    # просто разговор — короткий ответ сразу
+    ("привет привет", ["chat"], None, None),
+    ("спасибо, всё понятно", ["chat"], None, None),
+    ("что ты умеешь?", ["chat"], None, None),
+    ("добрый вечер, как там выручка за вчера", ["summary"], None, "yesterday"),
 ]
 
 
@@ -129,7 +133,7 @@ async def run(model: str, escalate: bool, limit: int | None, effort: str | None 
                 return False, 0.0, f"«{q}»: ошибка {type(e).__name__}: {e}"
         if isinstance(res, Clarify):
             return False, cost, f"«{q}»: переспросил «{res.question}», ждали {want}"
-        got = ["other"] if res is None else [r.intent for r in res]
+        got = ["other"] if res is None else ["chat"] if isinstance(res, Chat) else [r.intent for r in res]
         problems = []
         if sorted(got) != sorted(want):
             problems.append(f"отчёты {got}, ждали {want}")

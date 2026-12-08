@@ -252,7 +252,7 @@ class IikoBot:
             if a.kind == "photo":
                 await self.bot.send_photo(chat_id, BufferedInputFile(a.data, "chart.png"), caption=a.caption or None)
         extra = list(ans.links)
-        if self.s.demo:
+        if self.s.demo and ans.kind != "chat":
             extra.append("🧪 демо-данные")
         text = ans.text + ("\n\n" + "\n".join(extra) if extra else "")
         kb = None

@@ -35,7 +35,7 @@ class Answer:
     links: list[str] = field(default_factory=list)
     actions: list[Any] = field(default_factory=list)   # iiko_api.PendingAction — ждут кнопки «Выполнить»
     cost: float = 0.0          # оценка стоимости ответа в долларах
-    kind: str = "smart"        # smart — полный ассистент, quick — готовый отчёт
+    kind: str = "smart"        # smart — полный ассистент, quick — готовый отчёт, chat — просто разговор
 
     def has_sources(self) -> bool:
         return any(r.name in DATA_TOOLS or (r.ok and r.name == "calculate") for r in self.runs)

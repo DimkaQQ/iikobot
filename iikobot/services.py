@@ -18,7 +18,7 @@ from .assistant import Answer, Assistant, Conversation
 from .config import Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, human_header, human_value, result_tables
-from .quick import Clarify, QuickAnswers, Route
+from .quick import Chat, Clarify, QuickAnswers, Route
 from .reports import PARTS, ReportBook, due, period_dates, pivot_text, run_pivot
 from .tools import Attachment, ResultStore, ToolContext
 from .speech import Transcriber
@@ -64,6 +64,7 @@ class Plan:
     created: float = field(default_factory=time.monotonic)
     message_id: int | None = None                         # сообщение с кнопками (Telegram)
     clarify: bool = False                                 # бот задал уточняющий вопрос (notice), ждёт ответа
+    chat: bool = False                                    # просто разговор: notice — готовый ответ
 
 
 @dataclass
@@ -191,6 +192,9 @@ class Services:
                         notice="🤔 " + routes.question, clarify=True)
             self.usage.record(plan.user, "quick", cost, self.quick.model, question)
             return plan
+        if isinstance(routes, Chat):         # привет / спасибо — отвечаем сразу, без «Сделать?»
+            return Plan(secrets.token_hex(5), key, self._user(key, user), question, [], "", cost,
+                        notice=routes.reply, chat=True)
         plan = Plan(secrets.token_hex(5), key, self._user(key, user), question, routes or [],
                     "" if routes else question, cost)
         self._check_limit(plan)
@@ -200,7 +204,7 @@ class Services:
     async def extend(self, plan: Plan, question: str) -> Plan:
         """«➕ Добавить»: дописать к плану ещё вопрос. Готовые отчёты складываются, остальное — ассистенту."""
         routes, cost = (None, 0.0) if plan.smart_q else await self._route(question, plan.routes or None)
-        if isinstance(routes, Clarify):
+        if isinstance(routes, (Clarify, Chat)):
             routes = None
         new = Plan(secrets.token_hex(5), plan.key, plan.user, f"{plan.question}\n{question}",
                    list(plan.routes), plan.smart_q, plan.cost + cost)
@@ -271,7 +275,8 @@ class Services:
         elif not plan.routes:
             if not plan.clarify:             # за уточнение уже записано в prepare
                 self.usage.record(plan.user, "quick", extra, self.quick.model, plan.question)
-            out.append(Answer(plan.notice or LIMIT_TEXT, [], kind="quick", cost=0.0 if plan.clarify else extra))
+            out.append(Answer(plan.notice or LIMIT_TEXT, [], kind="chat" if plan.chat else "quick",
+                              cost=0.0 if plan.clarify else extra))
         return out
 
     async def ask(self, key: Any, question: str, user: Any = None) -> Answer:

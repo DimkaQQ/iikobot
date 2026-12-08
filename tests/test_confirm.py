@@ -170,3 +170,20 @@ def test_admin_list(bot, monkeypatch):
     assert bot.admins() == {1}                          # пусто — все разрешённые
     monkeypatch.setenv("ADMIN_USERS", "7, 8")
     assert bot.admins() == {7, 8}
+
+
+async def test_small_talk_answers_at_once(bot):
+    fake = Fake(routes=[{"requests": [], "clarify": "", "reply": "Здравствуйте! Спросите, например: «Сколько сделали вчера?»"}])
+    bot.svc.quick.client = bot.svc.assistant.client = fake
+    await bot.propose(1, "Привет привет")
+    last = bot.bot.sent[-1]
+    assert last.text.startswith("Здравствуйте!") and "Сделать?" not in last.text
+    assert last.kb is None and "демо" not in last.text
+    assert len(fake.calls) == 1                      # только маршрутизатор, ассистент не звали
+
+
+async def test_chat_reply_with_numbers_goes_to_assistant(bot):
+    fake = Fake(routes=[{"requests": [], "clarify": "", "reply": "Привет! Вчера было 1 500 000"}])
+    bot.svc.quick.client = bot.svc.assistant.client = fake
+    await bot.propose(1, "привет")
+    assert "Сделать?" in bot.bot.sent[-1].text      # выдуманные цифры не показываем — вопрос ассистенту

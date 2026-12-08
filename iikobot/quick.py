@@ -158,7 +158,7 @@ OTHER_CASES = [
     "выручка по датам (по дням) и любые разрезы, которых нет в списке",
     "доля или процент, которых нет готовыми ни в одном отчёте и которые надо считать из двух отчётов: какая часть "
     "выручки недели пришлась на выходные, на один день, на обед; сколько процентов месяца сделал один день",
-    "вопросы не про ресторан, приветствия, благодарности",
+    "вопросы не про данные ресторана, где нужен развёрнутый ответ: рецепты, законы, общие знания, тексты",
 ]
 
 INTENTS = {k: v["что"] for k, v in GUIDE.items()} | {"other": "всё остальное — полный ИИ-ассистент"}
@@ -244,6 +244,13 @@ def router_guide() -> str:
              "Анны, а фамилию не назвали, или непонятно, про что спрашивают вообще. Тогда requests — пустой список. "
              "Период, ресторан и сравнение не уточняй — бери по умолчанию: пользователь увидит, как ты понял, и поправит. "
              "Обычно clarify — пустая строка.", "",
+             "РАЗГОВОР",
+             "reply — только если в сообщении нет вопроса по данным: приветствие, благодарность, «как дела», «ты кто», "
+             "«что умеешь», прощание, шутка, «ок», «понял». Тогда requests — пустой список, clarify — пустая строка, а в "
+             "reply — короткий живой ответ на «вы» (1–2 предложения), как вежливый помощник управляющего. Можно "
+             "подсказать, о чём спросить: «Сколько сделали вчера?», «Почему упала выручка?», «Кто лучший официант за "
+             "неделю?». Никаких цифр и фактов о ресторане — данных у тебя нет. Если в сообщении есть хоть один вопрос по "
+             "данным («привет, сколько сделали вчера?»), reply — пустая строка, разбирай вопрос как обычно.", "",
              "СПРАВОЧНИК ОТЧЁТОВ (intent — что он собирает; примеры фраз; не путать)"]
     for k, g in GUIDE.items():
         lines.append(f"- {k}: {g['что']}")
@@ -276,6 +283,8 @@ def router_guide() -> str:
               "", f"ПРИМЕРЫ (в примерах сегодня {EXAMPLES_TODAY.isoformat()}, среда; {EXAMPLES_NAMES})"]
     for q, reqs in EXAMPLES:
         lines.append(f"«{q}» → {_example_json(reqs)}")
+    lines.append('Пример разговора: «привет» → {"requests": [], "clarify": "", "reply": "Здравствуйте! Спросите '
+                 'что угодно по цифрам ресторана — например, «Сколько сделали вчера?»"}')
     lines.append('Пример уточнения: «как работает Анна» при двух Аннах в списке → '
                  '{"requests": [], "clarify": "Какая Анна: Иванова или Смирнова?"}')
     return "\n".join(lines)
@@ -304,8 +313,9 @@ _REQUEST = {
 }
 ROUTER_SCHEMA = {
     "type": "object",
-    "properties": {"requests": {"type": "array", "items": _REQUEST}, "clarify": {"type": "string"}},
-    "required": ["requests", "clarify"],
+    "properties": {"requests": {"type": "array", "items": _REQUEST}, "clarify": {"type": "string"},
+                   "reply": {"type": "string"}},
+    "required": ["requests", "clarify", "reply"],
     "additionalProperties": False,
 }
 MAX_PARTS = 4
@@ -339,6 +349,12 @@ class Route:
 class Clarify:
     """Маршрутизатор не может выбрать отчёт без уточнения — вопрос пользователю."""
     question: str
+
+
+@dataclass
+class Chat:
+    """Не вопрос по данным (привет, спасибо, что умеешь) — короткий ответ сразу, без отчётов и подтверждения."""
+    reply: str
 
 
 @dataclass
@@ -650,7 +666,7 @@ class QuickAnswers:
 
     # ---------- понимание вопроса
     async def route(self, question: str, prev: Any, today: date) -> tuple[list[Route] | Clarify | None, float]:
-        """Вопрос → список отчётов (1–4), Clarify (нужно уточнение) или None (вопрос для полного ассистента).
+        """Вопрос → список отчётов (1–4), Clarify (нужно уточнение), Chat (просто разговор) или None (полный ассистент).
         Если дешёвая модель ошиблась (дата, ресторан, название не сходятся), вопрос разбирает ROUTER_ESCALATE_MODEL."""
         q = re.sub(r"\(голосовое сообщение, расшифровка\)\s*", "", question).strip()
         prev_list = prev if isinstance(prev, list) else ([prev] if prev else [])
@@ -697,6 +713,10 @@ class QuickAnswers:
             return None, "ответ не JSON", cost
         if isinstance(data, dict) and str(data.get("clarify") or "").strip() and not data.get("requests"):
             return Clarify(str(data["clarify"]).strip()[:300]), "", cost
+        reply = str(data.get("reply") or "").strip() if isinstance(data, dict) else ""
+        if reply and not data.get("requests"):
+            # цифры в болтовне — значит, модель что-то выдумала о ресторане: пусть отвечает ассистент по данным
+            return (None, "", cost) if re.search(r"\d", reply) else (Chat(reply[:600]), "", cost)
         reqs = data.get("requests") if isinstance(data, dict) and "requests" in data else [data]
         if not isinstance(reqs, list) or not reqs:
             return None, "пустой ответ", cost
