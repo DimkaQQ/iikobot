@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from .assistant import Answer, Assistant, Conversation
 from .config import Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
-from .outputs import SheetsExporter, find_table, result_tables
+from .outputs import SheetsExporter, find_table, human_header, human_value, result_tables
 from .quick import Clarify, QuickAnswers, Route
 from .reports import PARTS, ReportBook, due, period_dates, pivot_text, run_pivot
 from .tools import Attachment, ResultStore, ToolContext
@@ -26,6 +26,24 @@ from .feedback import FeedbackLog
 from .usage import UsageLog
 
 log = logging.getLogger("iikobot")
+
+def friendly_error(e: BaseException) -> str:
+    """Ошибку — человеческими словами; подробности остаются в логе сервера."""
+    name, text = type(e).__name__, str(e)
+    if name == "AuthenticationError" or "invalid x-api-key" in text:
+        return "Ключ Claude не принят. Администратору: проверьте ANTHROPIC_API_KEY в .env и перезапустите бота."
+    if name == "PermissionDeniedError":
+        return "У ключа Claude нет доступа к этой модели. Администратору: проверьте CLAUDE_MODEL в .env."
+    if name == "RateLimitError":
+        return "Claude сейчас ограничил число запросов. Попробуйте через минуту."
+    if name in ("OverloadedError", "InternalServerError") or "overloaded" in text.lower():
+        return "Claude сейчас перегружен. Попробуйте через минуту — готовые отчёты работают и без него."
+    if name in ("APIConnectionError", "APITimeoutError") or "timeout" in name.lower():
+        return "Нет связи с Claude. Попробуйте ещё раз чуть позже."
+    if name == "BadRequestError" and "credit" in text.lower():
+        return "На счёте Claude закончились деньги. Администратору: пополните баланс в консоли Anthropic."
+    return "Что-то пошло не так. Попробуйте переформулировать или спросить позже — ошибка записана в лог."
+
 
 LIMIT_TEXT = ("На сегодня лимит сложных вопросов исчерпан. Готовые отчёты работают без ограничений: "
               "выручка, блюда, официанты, оплаты, скидки, касса, склад, удаления, «почему упала выручка» — "
@@ -245,7 +263,7 @@ class Services:
             except Exception as e:
                 log.exception("ошибка при ответе")
                 conv.reset()
-                ans = Answer(f"Не получилось ответить: {type(e).__name__}: {e}", [])
+                ans = Answer(f"Не получилось ответить. {friendly_error(e)}", [])
             conv.last_route = None
             ans.cost += extra
             self.usage.record(plan.user, "smart", ans.cost, self.assistant.model, plan.smart_q)
@@ -460,13 +478,14 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
     summary.append([])
     used: set[str] = {"Сводка"}
     for sec_title, data in sections:
-        summary.append([sec_title, data.get("период", ""), data.get("source", "")])
+        period = " — ".join(str(human_value(x.strip())) for x in str(data.get("период", "")).split("—"))
+        summary.append([sec_title, period, data.get("source", "")])
         tables = [(n, rows) for n, rows in result_tables(data) if n != "параметры" and rows]
         # «плоские» показатели (итого и т.п.) — на лист «Сводка», списки — на свои листы
         for name, rows in tables:
             if set(rows[0]) == {"показатель", "значение"}:
                 for r in rows:
-                    summary.append(["", f"{name.replace('_', ' ')}: {r['показатель'].replace('_', ' ')}", r["значение"]])
+                    summary.append(["", f"{human_header(name)}: {human_header(r['показатель']).lower()}", human_value(r["значение"])])
                 continue
             sheet_name = f"{sec_title[:20]} {name.replace('_', ' ')}"[:31]
             base, n = sheet_name, 2
@@ -480,15 +499,21 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
                 for c in r:
                     if c not in cols:
                         cols.append(c)
-            ws.append([c.replace("_", " ") for c in cols])
+            ws.append([human_header(c) for c in cols])
             for cell in ws[1]:
                 cell.font, cell.fill = bold, head_fill
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
             for r in rows:
-                ws.append([r.get(c) for c in cols])
+                ws.append([human_value(r.get(c), as_date=True) for c in cols])
+            for col in ws.iter_cols(min_row=2):
+                for cell in col:
+                    if isinstance(cell.value, datetime):
+                        cell.number_format = "DD.MM.YYYY HH:MM"
+                    elif isinstance(cell.value, date):
+                        cell.number_format = "DD.MM.YYYY"
             ws.freeze_panes = "A2"
             for i, c in enumerate(cols, 1):
-                width = max(len(str(c)), *(len(str(r.get(c) or "")) for r in rows[:200]))
+                width = max(len(human_header(c)), *(len(str(r.get(c) or "")) for r in rows[:200]))
                 ws.column_dimensions[get_column_letter(i)].width = min(max(10, width + 2), 45)
         summary.append([])
     summary.column_dimensions["A"].width = 28
@@ -507,4 +532,4 @@ def sheets_blocks(sections: list[tuple[str, dict[str, Any]]]) -> list[tuple[str,
     return blocks
 
 
-__all__ = ["Services", "ActionResult", "build_xlsx", "sheets_blocks", "find_table"]
+__all__ = ["Services", "ActionResult", "build_xlsx", "sheets_blocks", "find_table", "friendly_error"]

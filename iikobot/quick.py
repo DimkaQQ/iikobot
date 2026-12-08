@@ -354,7 +354,7 @@ class QuickResult:
 def money(v: Any, cur: str) -> str:
     if v is None:
         return "—"
-    return f"{round(float(v)):,}".replace(",", " ") + f" {cur}"
+    return f"{round(float(v)):,}".replace(",", " ").replace("-", "−") + f" {cur}"
 
 
 def num(v: Any) -> str:
@@ -388,6 +388,10 @@ def plural(n: int, one: str, few: str, many: str) -> str:
     k = n % 100
     w = many if 11 <= k <= 14 else one if k % 10 == 1 else few if 2 <= k % 10 <= 4 else many
     return f"{n} {w}"
+
+
+def _checks(v: Any) -> str:
+    return "— чеков" if v is None else plural(round(float(v)), "чек", "чека", "чеков").replace(f"{round(float(v))}", num(v), 1)
 
 
 def day_name(d: date) -> str:
@@ -916,7 +920,7 @@ class QuickAnswers:
             for row in deps_rows:
                 share = f" ({pct((row.get('выручка_со_скидкой') or 0) / total * 100)})" if total else ""
                 lines.append(f"• {row['подразделение']} — {money(row.get('выручка_со_скидкой'), cur)}{share}, "
-                             f"{num(row.get('чеков'))} чеков, ср. чек {money(row.get('средний_чек'), cur)}")
+                             f"{_checks(row.get('чеков'))}, ср. чек {money(row.get('средний_чек'), cur)}")
             facts["по_ресторанам"] = {row["подразделение"]: row.get("выручка_со_скидкой") for row in deps_rows}
             if total:
                 facts["доли_ресторанов_%"] = {row["подразделение"]: round((row.get("выручка_со_скидкой") or 0) / total * 100, 1)
@@ -946,7 +950,7 @@ class QuickAnswers:
         lines = []
         for i, x in enumerate(rows, 1):
             up = x.get("допродажи_доля_выручки_%")
-            lines.append(f"{i}. {x['официант']} — {money(x.get('выручка_со_скидкой'), cur)}, {num(x.get('чеков'))} чеков, "
+            lines.append(f"{i}. {x['официант']} — {money(x.get('выручка_со_скидкой'), cur)}, {_checks(x.get('чеков'))}, "
                          f"ср. чек {money(x.get('средний_чек'), cur)}" + (f", допродажи {pct(up)}" if up is not None else ""))
         return "\n".join(lines), [{"официант": x["официант"], "выручка": x.get("выручка_со_скидкой"),
                                    "средний_чек": x.get("средний_чек"),
@@ -959,7 +963,7 @@ class QuickAnswers:
             bad = cash.get("смены_с_расхождением") or []
             if bad:
                 s = sum(x.get("расхождение") or 0 for x in bad)
-                out.append(f"• Расхождения в кассе: {plural(len(bad), 'смена', 'смены', 'смен')}, итого {money(s, cur)}")
+                out.append(f"• Расхождения в кассе: {plural(len(bad), 'смена', 'смены', 'смен')}, итого {'+' if s > 0 else ''}{money(s, cur)}")
                 facts["расхождения_смен"], facts["расхождения_сумма"] = len(bad), round(s, 2)
             unacc = [x for x in cash.get("смены") or [] if x.get("статус") == "UNACCEPTED"]
             if unacc:

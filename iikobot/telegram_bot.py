@@ -50,6 +50,15 @@ QUICK = {
 }
 
 
+TZ_NAMES = {"Asia/Almaty": "по Алматы", "Asia/Qostanay": "по Костанаю", "Asia/Aqtobe": "по Актобе",
+            "Asia/Aqtau": "по Актау", "Asia/Oral": "по Уральску", "Asia/Qyzylorda": "по Кызылорде",
+            "Europe/Moscow": "по Москве", "Asia/Tashkent": "по Ташкенту", "Asia/Bishkek": "по Бишкеку", "UTC": "по UTC"}
+
+
+def tz_name(key: str) -> str:
+    return TZ_NAMES.get(key, f"часовой пояс {key}")
+
+
 def split_message(text: str, limit: int = 4000) -> list[str]:
     parts, buf = [], ""
     for line in text.splitlines(keepends=True):
@@ -325,7 +334,7 @@ class IikoBot:
                 lines.append(f"{'🟢' if s['enabled'] else '⏸'} {s['name']} — {describe_schedule(s)}")
                 lines.append("   " + (", ".join(self._parts_text(s)) or "ничего не выбрано"))
                 lines.append(f"   следующая: {when_text(next_run(s, now), now)}\n")
-            lines.append(f"Время — {self.svc.tz.key}. Нажмите на рассылку, чтобы изменить.")
+            lines.append(f"Время — {tz_name(self.svc.tz.key)}. Нажмите на рассылку, чтобы изменить.")
             text = "\n".join(lines)
         rows = [[InlineKeyboardButton(text=f"{'🟢' if s['enabled'] else '⏸'} {s['name']} · {s['time']}",
                                       callback_data=f"ms:{s['id']}")] for s in subs]
@@ -650,7 +659,7 @@ class IikoBot:
                 await m.answer(f"Не разобрал голосовое: {e}. Попробуйте ещё раз или напишите текстом.")
             except Exception as e:
                 log.exception("распознавание")
-                await m.answer(f"Ошибка распознавания: {type(e).__name__}: {e}")
+                await m.answer("Не получилось распознать голосовое. Попробуйте ещё раз или напишите текстом.")
             finally:
                 slot.set_result(f"(голосовое сообщение, расшифровка) {text}" if text else None)
             if text:

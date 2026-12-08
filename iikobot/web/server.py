@@ -29,7 +29,7 @@ from aiohttp import web
 from ..config import Settings
 from ..iiko_client import IikoError
 from ..outputs import SheetsNotConfigured
-from ..services import Services, build_xlsx, sheets_blocks
+from ..services import Services, build_xlsx, friendly_error, sheets_blocks
 from ..speech import SpeechError
 from ..reports import (DIMENSIONS, FILTERS, METRICS, PARTS, PERIODS, WHEN, describe_schedule, describe_spec, next_run,
                        period_dates, when_text)
@@ -205,7 +205,7 @@ class WebApp:
             return web.json_response({"error": str(e)}, status=400 if not isinstance(e, IikoError) else 502)
         except Exception as e:  # noqa: BLE001
             log.exception("web %s", request.path)
-            return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
+            return web.json_response({"error": friendly_error(e)}, status=500)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         if request.path.startswith("/api/"):

@@ -188,7 +188,7 @@ export async function mailing(root) {
 
   const draw = () => {
     root.innerHTML = `${M.can_mail ? '' : '<p class="notice">Рассылка приходит в Telegram. Чтобы получать её, откройте приложение из бота или войдите через Telegram.</p>'}
-      <p class="finding" style="margin-bottom:12px">Выберите, что присылать (выручку, кассовые смены, кто на смене, полный отчёт или свои шаблоны), в какие дни и во сколько. Время — ${esc(M.tz)}. То же самое — в боте командой /mailing.</p>
+      <p class="finding" style="margin-bottom:12px">Выберите, что присылать (выручку, кассовые смены, кто на смене, полный отчёт или свои шаблоны), в какие дни и во сколько. Время — ${esc(tzName(M.tz))}. То же самое — в боте командой /mailing.</p>
       <div class="sub-list">${subs.map((s) => `<section class="panel sub ${s.enabled ? '' : 'off'}" data-id="${s.id}">
         <div class="panel-head"><h2>${esc(s.name)}</h2><label class="switch" title="${s.enabled ? 'Выключить' : 'Включить'}"><input type="checkbox" data-toggle ${s.enabled ? 'checked' : ''}><span></span></label></div>
         <p class="sub-when">${icon('clock', 16)} ${esc(s.schedule)}</p>
@@ -256,4 +256,11 @@ export async function mailing(root) {
   };
 
   await load();
+}
+
+function tzName(tz) {
+  const by = { 'Asia/Almaty': 'по Алматы', 'Asia/Qostanay': 'по Костанаю', 'Asia/Aqtobe': 'по Актобе', 'Asia/Aqtau': 'по Актау',
+    'Asia/Oral': 'по Уральску', 'Asia/Qyzylorda': 'по Кызылорде', 'Europe/Moscow': 'по Москве', 'Asia/Tashkent': 'по Ташкенту',
+    'Asia/Bishkek': 'по Бишкеку', UTC: 'по UTC' }[tz];
+  return by || `по часовому поясу ${tz}`;
 }

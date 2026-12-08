@@ -98,7 +98,7 @@ export async function overview(root) {
     <div class="kpi"><div class="kpi-label">Чеков</div><div class="kpi-value">${n0(s.чеков)}</div>${deltaHTML(ch.чеков, true)}</div>
     <div class="kpi"><div class="kpi-label">Средний чек</div><div class="kpi-value">${moneyHTML(s.средний_чек)}</div>${deltaHTML(ch.средний_чек, true)}</div>
     <div class="kpi"><div class="kpi-label">Гостей</div><div class="kpi-value">${n0(s.гостей)}</div>${deltaHTML(ch.гостей, true)}</div>
-    <div class="kpi"><div class="kpi-label">Фудкост</div><div class="kpi-value">${s['фудкост_%'] == null ? '<span class="dash">—</span>' : fmt.dec(s['фудкост_%'], 1) + '<span class="unit">%</span>'}</div>${deltaHTML(ch['фудкост_%'], false)}</div>`;
+    <div class="kpi"><div class="kpi-label">Фудкост</div><div class="kpi-value">${s['фудкост_%'] == null ? '<span class="dash">—</span>' : fmt.dec(s['фудкост_%'], 1) + '<span class="unit">%</span>'}</div>${deltaHTML(s['фудкост_%'] != null && prev['фудкост_%'] != null ? s['фудкост_%'] - prev['фудкост_%'] : null, false, '', ' п.п.')}</div>`;
   const rc = ch.выручка_со_скидкой;
   let finding = `${esc(scopeLabel())}, ${esc(fmtRange(r))}: выручка <b>${fmt.money(s.выручка_со_скидкой)}</b>`;
   if (rc != null && prev.выручка_со_скидкой) finding += rc === 0 ? `, как ${esc(fmtRange(pr))}` : ` — на ${fmt.dec(Math.abs(rc), 1)}% ${rc > 0 ? 'больше' : 'меньше'}, чем ${esc(fmtRange(pr))}`;
@@ -165,7 +165,7 @@ export async function overview(root) {
       if (n) push('bad', `Минус на складе: ${n} ${plural(n, 'позиция', 'позиции', 'позиций')}`, 'проверьте приходы и списания', '#/stock?neg=1');
       else push('ok', 'Отрицательных остатков нет', '', '#/stock');
     }
-    if (ch['фудкост_%'] != null && ch['фудкост_%'] > 2) push('warn', `Фудкост вырос до ${fmt.pct(s['фудкост_%'])}`, `было ${fmt.pct(prev['фудкост_%'])}`, '#/menu');
+    if (s['фудкост_%'] != null && prev['фудкост_%'] != null && s['фудкост_%'] - prev['фудкост_%'] >= 1) push('warn', `Фудкост вырос до ${fmt.pct(s['фудкост_%'])}`, `было ${fmt.pct(prev['фудкост_%'])}`, '#/menu');
     if (att.status === 'fulfilled') {
       const open = (att.value.явки || []).filter((x) => !x.конец);
       push('', `Сейчас на смене: ${open.length}`, open.slice(0, 4).map((x) => esc(x.сотрудник.split(' ')[0])).join(', ') + (open.length > 4 ? ' и др.' : ''), '#/shifts', 'Кто');
@@ -314,13 +314,13 @@ export async function menu(root) {
     const tag = (v) => `<span class="tag ${v === 'A' ? 'a' : v === 'C' ? 'c' : ''}">${esc(v)}</span>`;
     const tbl = table(el, [
       { key: 'блюдо', title: 'Блюдо', cls: 'name', html: (x) => `${esc(x.блюдо)}<span class="sub">${esc(x.группа || '')}</span>` },
+      { key: 'класс', title: 'Класс', cls: 'tags', sortVal: (x) => `${x.ABC_выручка}${x.ABC_количество}${x.ABC_прибыль ?? ''}`, html: (x) => `${tag(x.ABC_выручка)} ${tag(x.ABC_количество)} ${tag(x.ABC_прибыль ?? '—')}` },
       { key: 'выручка', title: 'Выручка', num: true, html: (x) => moneyHTML(x.выручка) },
       { key: 'продано_шт', title: 'Продано', num: true, html: (x) => n0(x.продано_шт) },
       { key: 'фудкост_%', title: 'Фудкост', num: true, html: (x) => `<span class="${(x['фудкост_%'] || 0) > 40 ? 'neg' : ''}">${pct(x['фудкост_%'])}</span>` },
       { key: 'валовая_прибыль', title: 'Прибыль', num: true, html: (x) => moneyHTML(x.валовая_прибыль) },
-      { key: 'класс', title: 'Класс', html: (x) => `${tag(x.ABC_выручка)} ${tag(x.ABC_количество)} ${tag(x.ABC_прибыль ?? '—')}` },
     ], rows, { sort: { key: 'выручка', dir: 'desc' } });
-    el.insertAdjacentHTML('beforeend', `<p class="more-rows">Класс: по выручке, по количеству, по прибыли. ${esc(d.метод || '')}</p>`);
+    el.insertAdjacentHTML('beforeend', `<p class="more-rows">Три буквы класса — по выручке, по количеству и по прибыли. A — блюда, которые дают первые 80% показателя, B — следующие 15%, C — последние 5%.</p>`);
     root.querySelectorAll('#cls button').forEach((b) => b.addEventListener('click', () => {
       root.querySelectorAll('#cls button').forEach((x) => x.setAttribute('aria-pressed', x === b));
       haptic('select');
@@ -459,7 +459,7 @@ export async function stock(root, q) {
     const apply = () => {
       const s = $(root, '#q').value.trim().toLowerCase(), neg = $(root, '#neg').checked;
       const rows = all.filter((x) => (!neg || x.остаток < 0) && (!s || String(x.товар).toLowerCase().includes(s)));
-      $(root, '#tot').textContent = `${rows.length} ${plural(rows.length, 'позиция', 'позиции', 'позиций')} на ${fmt.money(rows.reduce((a, x) => a + (x.сумма || 0), 0))}, на ${String(d.на_момент).replace('T', ' ').slice(0, 16)}`;
+      $(root, '#tot').textContent = `${rows.length} ${plural(rows.length, 'позиция', 'позиции', 'позиций')} на ${fmt.money(rows.reduce((a, x) => a + (x.сумма || 0), 0))}${(() => { const m = new Date(String(d.на_момент).replace(' ', 'T')); return isNaN(m) ? '' : ', на ' + m.toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); })()}`;
       tbl.set(rows);
     };
     $(root, '#q').addEventListener('input', apply); $(root, '#neg').addEventListener('change', apply); apply();
@@ -559,7 +559,7 @@ export async function reports(root, q) {
     haptic('success');
     const secs = done.map((x) => ({ title: x.title, result_id: x.d.result_id }));
     out.innerHTML = `<header class="page-head"><h1 style="font-size:20px">${esc(title)}</h1><p class="finding">Сформировано ${new Date().toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}${state.me?.demo ? '. Демо-данные.' : ''}</p></header>
-      ${done.map((x) => `<section class="panel report-sec"><div class="panel-head"><h2>${esc(x.title)}</h2><span class="meta">${esc(prettyPeriod(x.d.период))}</span></div><div data-prev="${x.key}"></div></section>`).join('')}
+      ${done.map((x) => `<section class="panel report-sec"><div class="panel-head"><h2>${esc(x.title)}</h2><span class="meta">${esc(prettyPeriod(x.d.период) || (x.d.на_момент ? `на ${cellText('', x.d.на_момент)}` : ''))}</span></div><div data-prev="${x.key}"></div></section>`).join('')}
       <div class="panel" id="ai" hidden><div class="panel-head"><h2>Текст для руководителя</h2></div><div class="ai-text" id="ai-text"></div></div>
       <div class="report-actions actions">
         <button class="btn primary" id="x">${icon('download', 18)}Excel</button>
@@ -568,7 +568,12 @@ export async function reports(root, q) {
         <button class="btn" id="pr">${icon('print', 18)}PDF</button>
         ${me.features.assistant ? `<button class="btn" id="aitext">${icon('spark', 18)}Текст для руководителя</button>` : ''}
       </div>`;
-    for (const x of done) preview(out.querySelector(`[data-prev="${x.key}"]`), x.d);
+    let salesTotals = false;
+    for (const x of done) {
+      const sales = ['sales_summary', 'sales_breakdown'].includes(SECTIONS[x.key][1]);
+      preview(out.querySelector(`[data-prev="${x.key}"]`), x.d, !(sales && salesTotals));
+      if (sales) salesTotals = true;
+    }
     out.querySelector('#x').addEventListener('click', (e) => exportXlsx(title, secs, e.currentTarget));
     out.querySelector('#gs')?.addEventListener('click', async (e) => {
       const b = e.currentTarget, was = b.innerHTML; b.disabled = true; b.innerHTML = '<span class="spin"></span>Выгружаю…';
@@ -597,18 +602,67 @@ function prettyPeriod(p) {
 }
 
 // краткий предпросмотр любого результата: итоги + первые строки главной таблицы
-function preview(el, d) {
-  const lists = Object.entries(d).filter(([k, v]) => Array.isArray(v) && v.length && typeof v[0] === 'object' && !k.startsWith('__'));
-  const totals = d.итого || d.итого_по_всем_строкам;
-  let html = '';
-  if (totals && typeof totals === 'object') {
-    html += `<div class="table-wrap"><table><tbody>${Object.entries(totals).slice(0, 8).map(([k, v]) => `<tr><td>${esc(k.replace(/_/g, ' '))}</td><td class="n">${typeof v === 'number' ? (k.includes('%') ? fmt.pct(v) : /выручк|сумм|скидк|себест|чек|начисл|налич|карт|изъят|внесен|расхожд|заказ/.test(k) ? fmt.money(v) : fmt.dec(v, v % 1 ? 2 : 0)) : esc(v)}</td></tr>`).join('')}</tbody></table></div>`;
+const COL_NAMES = {
+  day: 'Дата', hour: 'Час', dish: 'Блюдо', dish_group: 'Группа', waiter: 'Официант', pay_type: 'Тип оплаты', department: 'Ресторан',
+  подразделение: 'Ресторан', выручка_со_скидкой: 'Выручка', сумма_без_скидки: 'Без скидки', блюд_шт: 'Блюд, шт', шт: 'Шт',
+  'фудкост_%': 'Фудкост', 'доля_выручки_%': 'Доля выручки', 'изменение_выручки_%': 'К прошлому периоду', выручка_прошлый_период: 'Выручка раньше',
+  блюд_шт_прошлый_период: 'Блюд раньше', выручка_на_гостя: 'На гостя', допродажи_выручка: 'Допродажи', 'допродажи_доля_выручки_%': 'Доля допродаж',
+  допродажи_шт: 'Допродажи, шт', допродажи_шт_на_чек: 'Допродаж на чек', блюд_на_чек: 'Блюд на чек', 'смена_№': 'Смена', 'касса_№': 'Касса',
+  заказы_со_скидкой: 'Заказы', тип_удаления: 'Тип', 'доля_выручка_%': 'Доля выручки', продано_шт: 'Продано, шт', валовая_прибыль: 'Прибыль',
+  итого_сумма: 'Сумма', итого_шт: 'Позиций, шт', сумма_по_всем: 'Сумма остатков', всего: 'Позиций',
+};
+const VAL_NAMES = {
+  DELETED_WITH_WRITEOFF: 'со списанием', DELETED_WITHOUT_WRITEOFF: 'без списания',
+  OPEN: 'открыта', CLOSED: 'закрыта', ACCEPTED: 'принята', UNACCEPTED: 'не принята', HASWARNINGS: 'с предупреждениями',
+};
+const MONEY_KEY = /^(выручк|сумм|скидк|себест|средний_чек|начисл|налич|карт|изъят|внесен|расхожд|заказы|допродажи_выручка|валовая|в_кредит|за_счёт|итого_сумма)/;
+const SKIP_COLS = ['id', 'code', 'departmentCodes', 'mainRoleCode', 'deleted', 'employee', 'тип'];
+// главная таблица раздела: сводка по людям понятнее, чем каждая явка
+const PREFER = ['по_сотрудникам', 'смены', 'официанты', 'блюда', 'строки', 'остатки'];
+const colName = (k) => COL_NAMES[k] || (k.charAt(0).toUpperCase() + k.slice(1)).replace(/_%$/, ', %').replace(/_/g, ' ');
+function cellText(k, v) {
+  if (v == null || v === '') return '—';
+  if (typeof v === 'number') {
+    if (k.includes('%')) return fmt.pct(v);
+    if (MONEY_KEY.test(k) || k === 'выручка_на_гостя') return fmt.money(v);
+    return fmt.dec(v, v % 1 ? (Math.abs(v) < 10 ? 2 : 1) : 0);
   }
-  const main = lists.sort((a, b) => b[1].length - a[1].length)[0];
+  if (Array.isArray(v)) return v.join(', ');
+  const t = String(v);
+  if (VAL_NAMES[t]) return VAL_NAMES[t];
+  if (k === 'hour' && /^\d{1,2}$/.test(t)) return `${t.padStart(2, '0')}:00`;
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (m) return `${m[3]}.${m[2]} ${m[4]}:${m[5]}`;
+  m = t.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', weekday: 'short' }).replace('.', '');
+  return t;
+}
+// showTotals: итоги продаж одинаковы во всех разделах — показываем их один раз
+function preview(el, d, showTotals = true) {
+  const lists = Object.entries(d).filter(([k, v]) => Array.isArray(v) && v.length && typeof v[0] === 'object' && !k.startsWith('__') && k !== 'параметры');
+  let totals = d.итого || d.итого_по_всем_строкам;
+  if (!totals || typeof totals !== 'object') {
+    totals = Object.fromEntries(Object.entries(d).filter(([k, v]) => typeof v === 'number' && /^(итого_|сумма_по_всем)/.test(k)));
+    if (!Object.keys(totals).length) totals = null;
+  }
+  const main = lists.sort((a, b) => (PREFER.indexOf(a[0]) + 1 || 99) - (PREFER.indexOf(b[0]) + 1 || 99) || b[1].length - a[1].length)[0];
+  // в разрезе блюд/групп/оплат «чеков» = чеки с позицией, в итогах это сбивает
+  if (totals && main && ['dish', 'dish_group', 'pay_type'].some((c) => c in main[1][0])) {
+    totals = Object.fromEntries(Object.entries(totals).filter(([k]) => !['чеков', 'средний_чек'].includes(k)));
+  }
+  let html = '';
+  if (showTotals && totals) {
+    html += `<div class="table-wrap"><table class="kv"><tbody>${Object.entries(totals).slice(0, 10).map(([k, v]) => `<tr><td>${esc(colName(k))}</td><td class="n">${esc(cellText(k, v))}</td></tr>`).join('')}</tbody></table></div>`;
+  }
   if (main) {
     const [, rows] = main;
-    const cols = Object.keys(rows[0]).filter((c) => typeof rows[0][c] !== 'object' && !['id', 'code', 'departmentCodes', 'mainRoleCode', 'deleted', 'employee'].includes(c)).slice(0, 6);
-    html += `<div class="table-wrap" style="margin-top:${totals ? 12 : 0}px"><table><thead><tr>${cols.map((c) => `<th class="${typeof rows[0][c] === 'number' ? 'n' : ''}">${esc(c.replace(/_/g, ' '))}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 8).map((r) => `<tr>${cols.map((c) => `<td class="${typeof r[c] === 'number' ? 'n' : ''}">${typeof r[c] === 'number' ? fmt.dec(r[c], r[c] % 1 ? 2 : 0) : esc(r[c] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 8 ? `<p class="more-rows">И ещё ${rows.length - 8} ${plural(rows.length - 8, 'строка', 'строки', 'строк')} — все в файле.</p>` : ''}`;
+    const r0 = rows[0], perItem = ['dish', 'dish_group', 'pay_type'].some((c) => c in r0);
+    // в превью — самое полезное; всё остальное есть в Excel
+    const drop = (c) => SKIP_COLS.includes(c) || c === 'сумма_без_скидки' || c.endsWith('_прошлый_период')
+      || ('фудкост_%' in r0 && ['скидки', 'себестоимость'].includes(c)) || (perItem && ['чеков', 'средний_чек'].includes(c));
+    const cols = Object.keys(r0).filter((c) => typeof r0[c] !== 'object' && !drop(c)).slice(0, 6);
+    const isNum = (c) => typeof rows[0][c] === 'number';
+    html += `<div class="table-wrap" style="margin-top:${html ? 12 : 0}px"><table><thead><tr>${cols.map((c) => `<th class="${isNum(c) ? 'n' : ''}">${esc(colName(c))}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 8).map((r) => `<tr>${cols.map((c) => `<td class="${isNum(c) ? 'n' : ['day', 'hour', 'открыта', 'закрыта', 'начало', 'конец'].includes(c) ? 'nw' : ''}">${esc(cellText(c, r[c]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 8 ? `<p class="more-rows">И ещё ${rows.length - 8} ${plural(rows.length - 8, 'строка', 'строки', 'строк')} — все в файле.</p>` : ''}`;
   }
   el.innerHTML = html || '<p class="empty">Нет данных за этот период.</p>';
 }

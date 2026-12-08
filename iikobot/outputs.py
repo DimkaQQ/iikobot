@@ -65,13 +65,57 @@ def find_table(data: dict[str, Any], name: str | None) -> tuple[str, list[dict[s
     return max(lists or tables, key=lambda t: len(t[1]))  # самая большая таблица-список — обычно основная
 
 
-def table_to_values(rows: list[dict[str, Any]]) -> list[list[Any]]:
+# заголовки и значения для людей (Excel, Google Таблицы); сами ключи результата не меняем —
+# по ним строятся графики и считает ассистент
+_HEADERS = {
+    "day": "Дата", "hour": "Час", "dish": "Блюдо", "dish_group": "Группа блюд", "waiter": "Официант",
+    "pay_type": "Тип оплаты", "department": "Ресторан", "подразделение": "Ресторан",
+    "выручка_со_скидкой": "Выручка", "блюд_шт": "Блюд, шт", "шт": "Шт",
+}
+_VALUES = {
+    "DELETED_WITH_WRITEOFF": "со списанием", "DELETED_WITHOUT_WRITEOFF": "без списания",
+    "OPEN": "открыта", "CLOSED": "закрыта", "ACCEPTED": "принята", "UNACCEPTED": "не принята",
+    "HASWARNINGS": "с предупреждениями",
+}
+
+
+def human_header(key: str) -> str:
+    if key in _HEADERS:
+        return _HEADERS[key]
+    text = key.replace("_%", ", %").replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def human_value(v: Any, as_date: bool = False) -> Any:
+    """Коды iiko — словами, ISO-даты — по-русски. as_date: дату отдать объектом (для Excel)."""
+    if not isinstance(v, str):
+        return v
+    if v in _VALUES:
+        return _VALUES[v]
+    if len(v) >= 16 and v[4:5] == "-" and v[10:11] == "T":
+        try:
+            dt = datetime.fromisoformat(v)
+        except ValueError:
+            return v
+        return dt.replace(tzinfo=None) if as_date else dt.strftime("%d.%m.%Y %H:%M")
+    if len(v) == 10 and v[4:5] == "-" and v[7:8] == "-":
+        try:
+            dt = datetime.strptime(v, "%Y-%m-%d")
+        except ValueError:
+            return v
+        return dt.date() if as_date else dt.strftime("%d.%m.%Y")
+    return v
+
+
+def table_to_values(rows: list[dict[str, Any]], human: bool = False) -> list[list[Any]]:
     cols: list[str] = []
     for r in rows:
         for c in r:
             if c not in cols:
                 cols.append(c)
-    return [cols] + [["" if r.get(c) is None else r.get(c) for c in cols] for r in rows]
+    head = [human_header(c) for c in cols] if human else cols
+    val = human_value if human else (lambda v: v)
+    return [head] + [["" if r.get(c) is None else val(r.get(c)) for c in cols] for r in rows]
 
 
 # ---------------------------------------------------------------- Google Sheets
@@ -132,7 +176,7 @@ class SheetsExporter:
                     continue
                 values.append([])
                 values.append([name.replace("_", " ")])
-                tv = table_to_values(rows)
+                tv = table_to_values(rows, human=True)
                 bold_rows.append(len(values))
                 values.extend(tv)
         width = max(len(r) for r in values)

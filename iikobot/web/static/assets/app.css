@@ -206,6 +206,8 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: color-mix(in srgb, var(--sunken) 60%, transparent); }
 td .sub { display: block; color: var(--muted); font-size: 12px; }
 td.name { min-width: 150px; }
+td.tags { white-space: nowrap; padding-left: 4px; }
+td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.25em; }
 .cell-bar { display: block; height: 3px; border-radius: 2px; background: var(--accent); opacity: 0.55; margin-top: 5px; }
 .neg { color: var(--negative); }
 .pos { color: var(--positive); }
@@ -422,11 +424,11 @@ td.name { min-width: 150px; }
 .field input, .field select, .rows select {
   border: 1px solid var(--rule); background: var(--surface); border-radius: var(--r-ctl); padding: 7px 10px; min-height: 38px; font-size: 15px; width: 100%;
 }
-.field-row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.field-row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .hint { font-size: 12px; color: var(--muted); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { display: inline-flex; align-items: center; cursor: pointer; }
-.chip input { position: absolute; opacity: 0; pointer-events: none; }
+.chip { display: inline-flex; align-items: center; cursor: pointer; position: relative; }
+.chip input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
 .chip span { padding: 6px 11px; border-radius: 999px; border: 1px solid var(--rule); background: var(--surface); font-size: 14px; color: var(--ink-2); transition: background 120ms, border-color 120ms; }
 .chip input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
 .chip input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
@@ -469,3 +471,7 @@ td.name { min-width: 150px; }
   .tpl small { display: none; }
   .tpl b { font-size: 14px; }
 }
+/* числа и текст в соседних колонках не слипаются */
+td.n + td:not(.n), th.n + th:not(.n) { padding-left: 14px; }
+td.n, th.n { white-space: nowrap; }
+td.nw { white-space: nowrap; }

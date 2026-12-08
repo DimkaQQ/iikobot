@@ -144,12 +144,12 @@ export const fmt = {
 };
 export function moneyHTML(v) { return v == null ? '<span class="dash">—</span>' : `${fmt.int(v)}<span class="unit">${esc(cur())}</span>`; }
 // изменение: знак всегда, цвет — хорошо/плохо (а не вверх/вниз)
-export function deltaHTML(pct, goodWhenUp = true, base = '') {
+export function deltaHTML(pct, goodWhenUp = true, base = '', unit = '%') {
   if (pct == null || !Number.isFinite(pct)) return `<div class="delta"><span class="flat">—</span>${base ? ` ${esc(base)}` : ''}</div>`;
   const r = Math.round(pct * 10) / 10;
   const cls = r === 0 ? 'flat' : (r > 0) === goodWhenUp ? 'good' : 'bad';
   const sign = r > 0 ? '+' : r < 0 ? MINUS : '';
-  return `<div class="delta"><span class="${cls}">${sign}${fmt.dec(Math.abs(r), 1)}%</span>${base ? ` ${esc(base)}` : ''}</div>`;
+  return `<div class="delta"><span class="${cls}">${sign}${fmt.dec(Math.abs(r), 1)}${unit}</span>${base ? ` ${esc(base)}` : ''}</div>`;
 }
 export function esc(v) { return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 
