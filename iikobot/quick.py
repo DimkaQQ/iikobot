@@ -55,9 +55,12 @@ GUIDE: dict[str, dict[str, Any]] = {
         "не_путать": "«Почему упала/выросла» — why. Отчёт целиком — report.",
     },
     "dishes": {
-        "что": "Топ-10 блюд по выручке: выручка и штуки.",
-        "фразы": ["топ блюд", "что лучше продаётся", "хиты продаж", "самые популярные блюда"],
-        "не_путать": "Одно названное блюдо — dish. «Что убрать из меню», «что не продаётся» — abc. Группы — groups.",
+        "что": "Топ-10 блюд по выручке: выручка и штуки, плюс лидер по штукам. Можно внутри одной группы меню.",
+        "фразы": ["топ блюд", "что лучше продаётся", "хиты продаж", "самые популярные блюда",
+                  "какой десерт лучше продаётся", "топ напитков", "какой суп берут чаще"],
+        "не_путать": "Одно названное блюдо — dish. «Что убрать из меню», «что не продаётся» — abc. Группы целиком "
+                     "(сколько на напитках, доля бара) — groups. Лучшие блюда ВНУТРИ группы («какой десерт», "
+                     "«какое горячее») — dishes с item = название группы.",
     },
     "groups": {
         "что": "Продажи по группам меню (горячее, супы, напитки, десерты…) и доля каждой в выручке.",
@@ -177,6 +180,8 @@ EXAMPLES: list[tuple[str, list[dict[str, Any]]]] = [
     ("сколько за неделю продала Анна", [{"intent": "waiter", "date_from": "2026-03-11", "date_to": "2026-03-17",
                                          "item": "Анна"}]),
     ("сколько продали десертов вчера", [{"intent": "groups", "date_from": "2026-03-17", "date_to": "2026-03-17"}]),
+    ("какой десерт больше всего берут в штуках за неделю", [{"intent": "dishes", "date_from": "2026-03-11",
+                                                             "date_to": "2026-03-17", "item": "Десерты"}]),
     ("какой день недели у нас самый слабый", [{"intent": "weekdays", "date_from": "2026-02-18", "date_to": "2026-03-17"}]),
     ("что убрать из меню", [{"intent": "abc", "date_from": "2026-02-16", "date_to": "2026-03-17"}]),
     ("кто на смене и есть ли минус на складе", [
@@ -266,7 +271,8 @@ def router_guide() -> str:
               "restaurants — пустой список.",
               "", "ITEM",
               "Для dish — название блюда, для waiter — имя сотрудника, как в вопросе (можно в падеже: «Анну», «цезаря»), "
-              "для template — название шаблона. Для остальных — пустая строка.",
+              "для template — название шаблона, для dishes — группа меню, если спрашивают о блюдах одной группы "
+              "(«какой десерт» → «Десерты»), иначе пусто. Для остальных — пустая строка.",
               "", f"ПРИМЕРЫ (в примерах сегодня {EXAMPLES_TODAY.isoformat()}, среда; {EXAMPLES_NAMES})"]
     for q, reqs in EXAMPLES:
         lines.append(f"«{q}» → {_example_json(reqs)}")
@@ -543,9 +549,12 @@ def fix_currency(text: str, cur: str) -> str:
 _NUM_UNIT = re.compile(r"\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?(?:\s*(млн|миллион\w*|млрд|тыс\w*))?", re.I)
 
 
+_APPROX = re.compile(r"(?:около|примерно|почти|порядка|приблизительно|≈|~)\s*$", re.I)
+
+
 def _numbers_written(text: str) -> list[tuple[float, float]]:
     """Числа, как их пишет человек: (значение, допуск по записи). «2,57 млн» → (2 570 000, 5 000),
-    «43%» → (43, 0,5), «243 653» → (243 653, 0,5)."""
+    «43%» → (43, 0,5), «около 13%» → (13, 1), «243 653» → (243 653, 0,5)."""
     out = []
     for m in _NUM_UNIT.finditer(text):
         body = m.group()[: m.start(1) - m.start()] if m.group(1) else m.group()
@@ -558,7 +567,8 @@ def _numbers_written(text: str) -> list[tuple[float, float]]:
         scale = 1e9 if unit.startswith("млрд") else 1e6 if unit.startswith(("млн", "миллион")) else \
             1e3 if unit.startswith("тыс") else 1.0
         decimals = len(s.split(".")[1]) if "." in s else 0
-        out.append((v * scale, 0.5 * 10 ** -decimals * scale + 1e-9))
+        k = 1.0 if _APPROX.search(text[max(0, m.start() - 15):m.start()]) else 0.5   # «около 13%» при 12,4%
+        out.append((v * scale, k * 10 ** -decimals * scale + 1e-9))
     return out
 
 
@@ -707,6 +717,13 @@ class QuickAnswers:
         route = self._one(r, today)
         if route is None:
             return None, f"не разобрать: {json.dumps(r, ensure_ascii=False)[:200]}"
+        if route.intent == "dishes" and route.item:
+            groups = self.names.get("группы") or []
+            best, cands = resolve_name(route.item, groups) if groups else (route.item, [])
+            if best:
+                route.item = best
+            elif not cands:
+                return route, f"нет группы «{route.item}»"
         if route.intent in ("dish", "waiter", "template"):
             names = (self.template_names() if route.intent == "template"
                      else self.names.get("блюда" if route.intent == "dish" else "сотрудники") or [])
@@ -790,7 +807,7 @@ class QuickAnswers:
         text = "\n\n— — —\n\n".join(parts)
         if comment and self.comments and all_facts:
             facts = next(iter(all_facts.values())) if len(all_facts) == 1 else all_facts
-            c, cost = await self._comment(" / ".join(all_facts), facts)
+            c, cost = await self._comment(" / ".join(all_facts), facts, shown=text)
             if c:
                 text += f"\n\n💬 {c}"
         if live:
@@ -802,7 +819,7 @@ class QuickAnswers:
             self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
         return res
 
-    async def _comment(self, title: str, facts: dict) -> tuple[str, float]:
+    async def _comment(self, title: str, facts: dict, shown: str = "") -> tuple[str, float]:
         try:
             resp = await self.client.messages.create(
                 model=self.model, max_tokens=400, system=COMMENT_SYSTEM,
@@ -818,7 +835,7 @@ class QuickAnswers:
         text = re.sub(r"[*_#`]", "", text)
         if not text or getattr(resp, "stop_reason", "") == "refusal":
             return "", cost
-        if not comment_is_grounded(text, facts):
+        if not comment_is_grounded(text, [facts, shown]):      # число должно быть в данных или в самом отчёте
             log.warning("комментарий отброшен: число не из отчёта: %s", text)
             return "", cost
         return fix_currency(text, self._cur()), cost
@@ -996,8 +1013,31 @@ class QuickAnswers:
         return self._head("💰", "Выручка", r, today), totals, facts
 
     async def _dishes(self, ctx: ToolContext, r: Route, today: date):
-        text, rows = await self._top_dishes(ctx, r, 10)
-        return self._head("🍽", "Топ блюд", r, today), text or "Продаж нет.", {"топ_блюда": rows}
+        if not r.item:
+            d = await call_tool(ctx, "sales_breakdown", self._args(r, group_by="dish", sort_by="revenue", limit=500))
+            rows = d.get("строки") or []
+            what = "Топ блюд"
+        else:            # блюда одной группы меню: «какой десерт лучше продаётся»
+            d = await call_tool(ctx, "sales_breakdown", self._args(r, group_by="dish_group", group_by2="dish",
+                                                                   sort_by="revenue", limit=1000))
+            g = _norm(r.item)
+            rows = sorted((x for x in d.get("строки") or [] if _norm(str(x.get("dish_group", ""))) == g),
+                          key=lambda x: -(x.get("выручка_со_скидкой") or 0))
+            what = f"Топ блюд · {r.item}"
+        cur = self._cur()
+        top = rows[:10]
+        lines = [f"{i}. {x['dish']} — {money(x.get('выручка_со_скидкой'), cur)} · {num(x.get('блюд_шт'))} шт"
+                 for i, x in enumerate(top, 1)]
+        facts: dict[str, Any] = {"топ_блюда": [{"блюдо": x["dish"], "выручка": x.get("выручка_со_скидкой"),
+                                                "шт": x.get("блюд_шт")} for x in top]}
+        if rows:
+            q = max(rows, key=lambda x: x.get("блюд_шт") or 0)
+            lines.append(f"\nБольше всего в штуках: {q['dish']} — {num(q.get('блюд_шт'))} шт "
+                         f"({money(q.get('выручка_со_скидкой'), cur)})")
+            facts["лидер_по_штукам"] = {"блюдо": q["dish"], "шт": q.get("блюд_шт"), "выручка": q.get("выручка_со_скидкой")}
+            if r.item:
+                facts["группа"] = r.item
+        return self._head("🍽", what, r, today), "\n".join(lines) or "Продаж нет.", facts
 
     async def _groups(self, ctx: ToolContext, r: Route, today: date):
         d = await call_tool(ctx, "sales_breakdown", self._args(r, group_by="dish_group", sort_by="revenue"))

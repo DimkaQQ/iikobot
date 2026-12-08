@@ -1208,8 +1208,9 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> tuple[str, bool]:
     fn = _HANDLERS.get(name)
     if fn is None:
         return f"Неизвестный инструмент {name}", True
+    args = dict(args or {})          # инструмент может дописать в свою копию; в журнале — то, что просила модель
     try:
-        data = await fn(ctx, args or {})
+        data = await fn(ctx, dict(args))
     except (ToolInputError, IikoError) as e:
         ctx.runs.append(ToolRun(name, args, False, str(e)))
         return f"ОШИБКА: {e}", True

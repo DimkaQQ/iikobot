@@ -103,3 +103,45 @@ async def test_wrong_last_week_goes_to_stronger_model(svc):  # noqa: F811
     from iikobot.quick import Route
     assert not period_problem("за позапрошлую неделю", [Route("summary", w[0] - timedelta(days=7), w[1] - timedelta(days=7), [])], today)
     assert not period_problem("в пятницу на прошлой неделе", [Route("summary", w[0] + timedelta(days=4), w[0] + timedelta(days=4), [])], today)
+
+
+async def test_best_dessert_in_pieces(svc):  # noqa: F811
+    from iikobot.reports import period_dates
+    m = period_dates("prev_month", date.today())
+    names = ["Ресторан А", "Ресторан Б"]
+    t = ae.Truth(ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore()), names, date.today(), names)
+    wants = await ae._top_dessert_qty_b(t)
+    svc.quick.names = {"группы": ["Горячее", "Десерты", "Напитки"]}
+    svc.quick._names_at = 10 ** 12
+    r = route("dishes", *m, scope="list", restaurants=["Ресторан Б"]) | {"item": "десерт"}
+    svc.quick.client = Fake(routes=[r], comments=["Около 8% выручки дают десерты, топ-10 ниже."])
+    ans = await svc.ask("eval:d", "какой десерт в Б продали больше всего в штуках", user="eval")
+    assert "Топ блюд · Десерты" in ans.text and "Больше всего в штуках:" in ans.text
+    assert all(w.found(ans.text) for w in wants), ans.text
+    assert "Стейк" not in ans.text                      # только десерты
+
+
+def test_comment_can_use_what_report_shows():
+    from iikobot.quick import comment_is_grounded
+    facts = {"группы": {"Напитки": 12.4, "Салаты": 11.2}}
+    shown = "📂 Группы блюд · Сеть\n30 ноября – 6 декабря\n1. …"
+    assert comment_is_grounded("за 30 ноября – 6 декабря Напитки около 13%, Салаты около 11%", [facts, shown])
+    assert not comment_is_grounded("Напитки 13%", [facts, shown])          # без «около» — точнее
+    assert not comment_is_grounded("Напитки около 15%", [facts, shown])
+
+
+async def test_assistant_tool_calls_are_rechecked(svc):  # noqa: F811
+    from iikobot.reports import period_dates
+    from iikobot.tools import run_tool
+    w = period_dates("prev_week", date.today())
+    ctx = ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore())
+    args = {"date_from": w[0].isoformat(), "date_to": w[1].isoformat(), "departments": ["Ресторан А", "Ресторан Б"]}
+    await run_tool(ctx, "sales_summary", args)
+    s = await run_tool(ctx, "calculate", {"expressions": ["1000000-12345"]})
+    assert ctx.runs[0].args == args and not s[1]
+    t = ae.Truth(ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore()), [], date.today(), [])
+    await t.repeat(ctx.runs)
+    import json
+    a = json.loads((await run_tool(ctx, "sales_summary", args))[0])["по_подразделениям"][0]["выручка_со_скидкой"]
+    txt = f"{a:,.0f} ₸, а разница 987 655 ₸, прогноз 5 555 555 ₸".replace(",", " ")
+    assert ae.unknown_numbers(txt, t.pool, []) == ["5 555 555"]

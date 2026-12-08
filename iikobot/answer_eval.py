@@ -117,6 +117,8 @@ class Truth:
     async def repeat(self, runs: list[Any]) -> None:
         """Те же запросы, что делал бот, — заново напрямую из iiko (только чтение, ничего не меняют)."""
         for r in runs:
+            if r.ok and r.name == "calculate":       # расчёты бота (сумма, доля, среднее) — по его же калькулятору
+                self.pool.append([res for _, res in (r.info or {}).get("calcs") or []])
             if r.ok and r.name in READ_TOOLS_FOR_WEB:
                 try:
                     await self.tool_raw(r.name, dict(r.args))

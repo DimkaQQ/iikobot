@@ -45,6 +45,7 @@ CASES: list[tuple[str, list[str], str | None, str | None]] = [
     ("как продается тирамису за месяц", ["dish"], "Тирамису", None),
     ("сколько продал Олег за неделю", ["waiter"], "Петров Олег", "last7"),
     ("сколько продали напитков вчера", ["groups"], None, "yesterday"),
+    ("какой десерт больше всего продали в штуках за прошлый месяц", ["dishes"], "Десерты", "prev_month"),
     ("сравни прошлый месяц с позапрошлым", ["summary"], None, "prev_month"),
     ("выручка по сети за вчера", ["summary"], None, "yesterday"),
     ("сравни рестораны за неделю", ["summary"], None, "last7"),
@@ -133,7 +134,7 @@ async def run(model: str, escalate: bool, limit: int | None, effort: str | None 
         if sorted(got) != sorted(want):
             problems.append(f"отчёты {got}, ждали {want}")
         if res and item:
-            items = [r.item for r in res if r.intent in ("dish", "waiter", "template")]
+            items = [r.item for r in res if r.intent in ("dish", "dishes", "waiter", "template")]
             if item not in items:
                 problems.append(f"название {items}, ждали «{item}»")
         if res and per:
