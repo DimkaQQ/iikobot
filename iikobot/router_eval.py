@@ -48,6 +48,9 @@ CASES: list[tuple[str, list[str], str | None, str | None]] = [
     ("сравни прошлый месяц с позапрошлым", ["summary"], None, "prev_month"),
     ("выручка по сети за вчера", ["summary"], None, "yesterday"),
     ("сравни рестораны за неделю", ["summary"], None, "last7"),
+    ("сколько в среднем в день заработали по сети за прошлую неделю", ["summary"], None, "prev_week"),
+    ("на сколько процентов изменилась выручка за прошлую неделю по сравнению с позапрошлой", ["summary"], None,
+     "prev_week"),
     # несколько вопросов
     ("выручка за вчера и топ блюд", ["summary", "dishes"], None, "yesterday"),
     ("кто на смене и есть ли минус на складе", ["on_shift", "stock"], None, None),
@@ -76,6 +79,7 @@ CASES: list[tuple[str, list[str], str | None, str | None]] = [
     ("поставь цезарь в стоп-лист", ["other"], None, None),
     ("сколько осталось лосося на складе", ["other"], None, None),
     ("привет", ["other"], None, None),
+    ("какая доля выручки за прошлую неделю пришлась на выходные", ["other"], None, None),
 ]
 
 

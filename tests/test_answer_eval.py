@@ -82,3 +82,24 @@ async def test_summary_answers_average_per_day_and_a_vs_b(svc):  # noqa: F811
         t = ae.Truth(ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore()), names, date.today(), names)
         assert all(w_.found(ans.text) for w_ in await c(t)), (c.__name__, ans.text)
     assert "В среднем за день:" in ans.text and "выручка тогда" in ans.text and "% больше, чем Ресторан Б" in ans.text
+
+
+async def test_wrong_last_week_goes_to_stronger_model(svc):  # noqa: F811
+    from iikobot.quick import calendar_text, period_problem
+    from iikobot.reports import period_dates
+    today = date.today()
+    w = period_dates("prev_week", today)
+    y = today - timedelta(days=1)
+    assert f"прошлая неделя = {w[0].isoformat()}…{w[1].isoformat()}" in calendar_text(today)
+    last7 = (y - timedelta(days=6), y)
+    svc.quick.escalate_model = "claude-opus-5-5"
+    fake = Fake(routes=[route("summary", *last7, scope="chain"), route("summary", *w, scope="chain")], comments=[""])
+    svc.quick.client = fake
+    ans = await svc.ask("eval:w", "сколько в среднем в день заработали за прошлую неделю", user="eval")
+    models = [c.get("model") for c in fake.calls if "format" in c.get("output_config", {})]
+    assert models[-1] == "claude-opus-5-5" and len(models) == 2
+    assert f"{w[0].day} " in ans.text.split("\n")[1]          # отчёт за календарную неделю, а не 7 дней по вчера
+    # «позапрошлая» и день внутри прошлой недели — не ошибка
+    from iikobot.quick import Route
+    assert not period_problem("за позапрошлую неделю", [Route("summary", w[0] - timedelta(days=7), w[1] - timedelta(days=7), [])], today)
+    assert not period_problem("в пятницу на прошлой неделе", [Route("summary", w[0] + timedelta(days=4), w[0] + timedelta(days=4), [])], today)

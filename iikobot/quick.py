@@ -153,6 +153,8 @@ OTHER_CASES = [
     "конкретный товар на складе, поставки, накладные, инвентаризация, себестоимость продукта",
     "конкретный заказ, гость, стол, зарплата и часы сотрудников",
     "выручка по датам (по дням) и любые разрезы, которых нет в списке",
+    "доля или процент, которых нет готовыми ни в одном отчёте и которые надо считать из двух отчётов: какая часть "
+    "выручки недели пришлась на выходные, на один день, на обед; сколько процентов месяца сделал один день",
     "вопросы не про ресторан, приветствия, благодарности",
 ]
 
@@ -275,6 +277,7 @@ def router_guide() -> str:
 
 ROUTER_CONTEXT = """СЕЙЧАС
 Сегодня {today}, {weekday}.
+Готовые периоды — бери даты отсюда, не считай сам: {calendar}.
 Мой ресторан: {restaurant}. Вся сеть: {chain}. Доступные рестораны: {deps}.
 {prev}"""
 
@@ -383,6 +386,48 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 
 def day_name(d: date) -> str:
     return f"{WD_SHORT[d.weekday()]}, {d.day} {MONTHS[d.month - 1]}"
+
+
+def named_periods(today: date) -> dict[str, tuple[date, date]]:
+    """Периоды из справочника маршрутизатора — точными датами, чтобы модель не считала дни недели сама."""
+    y = today - timedelta(days=1)
+    week = today - timedelta(days=today.weekday())
+    prev_end = week - timedelta(days=1)
+    month_end = today.replace(day=1) - timedelta(days=1)
+    sun = today if today.weekday() == 6 else today - timedelta(days=today.weekday() + 1)
+    sat = sun - timedelta(days=1)
+    return {
+        "вчера": (y, y),
+        "«за неделю» без уточнения (7 дней по вчера)": (y - timedelta(days=6), y),
+        "эта неделя": (week, today),
+        "прошлая неделя": (prev_end - timedelta(days=6), prev_end),
+        "позапрошлая неделя": (prev_end - timedelta(days=13), prev_end - timedelta(days=7)),
+        "последние выходные": (sat, sun),
+        "этот месяц": (today.replace(day=1), today),
+        "прошлый месяц": (month_end.replace(day=1), month_end),
+    }
+
+
+def calendar_text(today: date) -> str:
+    return "; ".join(f"{k} = {a.isoformat()}…{b.isoformat()}" for k, (a, b) in named_periods(today).items())
+
+
+_NAMED = [(re.compile(r"(?<!поза)(?<!за)прошл\w*\s+недел", re.I), "прошлая неделя"),
+          (re.compile(r"(?<!поза)(?<!за)прошл\w*\s+месяц", re.I), "прошлый месяц")]
+
+
+def period_problem(question: str, routes: list[Any], today: date) -> str:
+    """Вопрос называет «прошлую неделю»/«прошлый месяц», а ни один отчёт не попал в эти даты — модель
+    посчитала период неверно (например, 7 дней вместо календарной недели). Это повод переспросить старшую модель."""
+    periods = named_periods(today)
+    for rx, name in _NAMED:
+        if not rx.search(question):
+            continue
+        a, b = periods[name]
+        spans = [(r.d1, r.d2) for r in routes] + [r.cmp for r in routes if getattr(r, "cmp", None)]
+        if not any(a <= d1 and d2 <= b for d1, d2 in spans):
+            return f"«{name}» — это {a.isoformat()}…{b.isoformat()}, а в разборе {spans[0][0]}…{spans[0][1]}"
+    return ""
 
 
 def period_name(d1: date, d2: date, today: date) -> str:
@@ -601,7 +646,8 @@ class QuickAnswers:
         except Exception as e:
             log.info("словарь названий не обновлён: %s", e)
         context = ROUTER_CONTEXT.format(
-            today=today.isoformat(), weekday=WEEKDAYS[today.weekday()], restaurant=self.org.restaurant or "—",
+            today=today.isoformat(), weekday=WEEKDAYS[today.weekday()], calendar=calendar_text(today),
+            restaurant=self.org.restaurant or "—",
             chain=", ".join(self.org.chain_departments) or "—",
             deps=", ".join(self.org.allowed_departments or self.org.chain_departments) or "—", prev=prev_txt)
         # справочник и названия меняются редко — кэшируются (чтение из кэша в 10 раз дешевле); дата — после них
@@ -652,6 +698,8 @@ class QuickAnswers:
                 problems.append(problem)      # отчёт собрать можно, но старшая модель может понять точнее
             if route.key() not in {x.key() for x in routes}:
                 routes.append(route)
+        if routes and (p := period_problem(q, routes, today)):
+            problems.append(p)
         return routes, "; ".join(problems), cost
 
     def _check(self, r: Any, today: date) -> tuple[Route | None, str]:
