@@ -151,3 +151,16 @@ async def test_services_use_history_and_report_status(monkeypatch, tmp_path):
     sv = Services(s)
     assert sv.history is None and sv.iiko.local is None and "выключена" in sv.history_status()
     await sv.close()
+
+
+async def test_switch_from_demo_to_real_iiko_wipes_history(env, tmp_path):
+    from iikobot.store import HistoryStore
+    _, _, local, _ = env
+    st = local.local
+    assert st.has_data()
+    assert st.check_source("demo")                      # данные есть, а откуда — неизвестно: стираем
+    assert not st.has_data()
+    await env[3].run_once()
+    assert not st.check_source("demo") and st.has_data()        # тот же источник — не трогаем
+    assert st.check_source("https://my.iiko.it|user") and not st.has_data()   # другой iiko — стираем
+    assert not HistoryStore(tmp_path / "new.db").check_source("demo")         # пустая база — нечего стирать

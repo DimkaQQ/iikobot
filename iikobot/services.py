@@ -99,6 +99,8 @@ class Services:
         except Exception as e:
             log.warning("база истории не открылась, всё будет из iiko: %s", e)
             return None, None
+        # демо и настоящий iiko (или другой сервер) — разные данные: база не должна их смешивать
+        store.check_source("demo" if self.s.demo else f"{self.s.iiko_url}|{self.s.iiko_login}")
         org = self.s.org
         deps = org.allowed_departments or sorted(set(org.chain_departments + ([org.restaurant] if org.restaurant else []))) \
             or None

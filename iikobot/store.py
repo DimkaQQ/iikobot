@@ -118,6 +118,30 @@ class HistoryStore:
     def close(self) -> None:
         self._db.close()
 
+    def has_data(self) -> bool:
+        return self._db.execute("SELECT 1 FROM synced LIMIT 1").fetchone() is not None
+
+    def reset(self) -> None:
+        """Стереть всю историю — например, после перехода с демо на настоящий iiko."""
+        with self._lock, self._db:
+            for name in TABLES:
+                self._db.execute(f"DELETE FROM {_q('t_' + name)}")
+                self._db.execute("DELETE FROM meta WHERE key=?", (f"table:{name}",))
+            self._db.execute("DELETE FROM synced")
+
+    def check_source(self, source: str) -> bool:
+        """База помнит, из какого iiko загружена. Источник другой (или неизвестен, а данные есть) — история
+        стирается и загрузится заново: иначе прошлые дни отвечались бы чужими (например, демо) цифрами.
+        True — если пришлось стереть."""
+        old = self.meta("source")
+        wiped = old != source and (old is not None or self.has_data())
+        if wiped:
+            log.warning("база истории была из «%s», теперь iiko «%s» — стираю и загружаю заново", old or "?", source)
+            self.reset()
+        if old != source:
+            self.set_meta("source", source)
+        return wiped
+
     # ---------- какие запросы можно ответить из базы
     def plan(self, report_type: str, group_by: list[str], aggs: list[str],
              filters: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
