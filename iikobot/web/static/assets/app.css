@@ -104,7 +104,7 @@ svg { flex: none; }
 .topbar .spacer { flex: 1; }
 .icon-btn {
   display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-ctl);
-  border: 0; background: transparent; color: var(--ink-2);
+  border: 0; background: transparent; color: var(--ink-2); padding: 0; -webkit-appearance: none; appearance: none; line-height: 0;
 }
 .icon-btn:hover { background: var(--sunken); }
 .icon-btn:active { transform: scale(0.96); }
@@ -319,9 +319,10 @@ td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.
   border: 1px solid var(--rule); background: var(--surface); font-size: 16px; line-height: 1.35; outline: 0;
 }
 .composer textarea:focus { border-color: var(--focus); }
-.round { width: 44px; height: 44px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); flex: none; transition: transform 120ms; }
+.round { width: 44px; height: 44px; padding: 0; margin: 0; -webkit-appearance: none; appearance: none; line-height: 0; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); flex: none; transition: transform 120ms; }
 .round.ghost { background: var(--surface); color: var(--ink-2); border: 1px solid var(--rule); }
 .round:active { transform: scale(0.94); }
+.round svg, .icon-btn svg { display: block; }
 .round.rec { background: var(--negative); color: #fff; animation: pulse 1.4s var(--ease) infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--negative) 45%, transparent); } 100% { box-shadow: 0 0 0 14px transparent; } }
 .rec-bar { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px; border-radius: 22px; background: var(--surface); border: 1px solid var(--rule); font-size: 15px; }
@@ -435,7 +436,7 @@ td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.
 .rows { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .rows select { width: auto; min-height: 34px; font-size: 14px; }
 .row-chip { display: inline-flex; align-items: center; gap: 2px; padding: 4px 4px 4px 11px; border-radius: 999px; background: var(--sunken); font-size: 14px; font-weight: 500; }
-.row-chip button { border: 0; background: transparent; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
+.row-chip button { padding: 0; -webkit-appearance: none; appearance: none; border: 0; background: transparent; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
 .row-chip button:hover { background: var(--surface); color: var(--ink); }
 .flt { border: 1px solid var(--rule); border-radius: var(--r-ctl); padding: 8px 10px; }
 .flt summary { cursor: pointer; font-size: 14px; color: var(--ink-2); }
