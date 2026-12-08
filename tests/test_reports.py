@@ -287,3 +287,35 @@ async def test_web_builder_and_mailing(client):  # noqa: F811
     assert [x["name"] for x in subs] == ["Смены"]
     assert (await client.delete(f"/api/reports/subscriptions/{s['id']}", headers=h)).status == 200
     assert (await client.delete(f"/api/reports/templates/{t['id']}", headers=h)).status == 200
+
+
+def test_comment_currency_is_fixed():
+    from iikobot.quick import fix_currency
+    assert fix_currency("упала до 1 764 095 ₽ при 135 чеках", "₸") == "упала до 1 764 095 ₸ при 135 чеках"
+    assert fix_currency("средний чек 13 067 руб.", "₸") == "средний чек 13 067 ₸."
+    assert fix_currency("135 чеков против 120", "₸") == "135 чеков против 120"
+
+
+async def test_comment_gets_currency(svc):  # noqa: F811
+    from iikobot.quick import Route
+    fake = Fake(comments=["Выручка 1 ₽ — проверьте."])
+    svc.quick.client = fake
+    await svc.quick.answer([Route("summary", Y, Y, CHAIN)])
+    assert "Валюта: ₸" in fake.calls[-1]["messages"][0]["content"]
+
+
+def test_migrated_daily_does_not_fire_right_after_restart(tmp_path):
+    book = ReportBook(tmp_path / "r.json")
+    now = datetime(2026, 12, 8, 10, 5)
+    book.migrate_daily("09:30", [1], now)
+    sub = book.subscriptions()[0]
+    assert due(sub, now) is None                                   # сегодняшние 09:30 уже прошли — не догоняем
+    assert next_run(sub, now) == datetime(2026, 12, 9, 9, 30)
+
+
+def test_verify_finds_differences():
+    from iikobot.verify import diff
+    a = {"итого": {"выручка_со_скидкой": 100.0, "чеков": 5}, "по_подразделениям": [{"подразделение": "А", "чеков": 5}]}
+    assert diff(a, a, "подразделение") == []
+    b = {"итого": {"выручка_со_скидкой": 101.0, "чеков": 5}, "по_подразделениям": [{"подразделение": "А", "чеков": 4}]}
+    assert len(diff(a, b, "подразделение")) == 2

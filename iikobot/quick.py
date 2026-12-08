@@ -303,7 +303,7 @@ MAX_PARTS = 4
 ROUTER_GUIDE = router_guide()
 
 COMMENT_SYSTEM = """Ты — аналитик ресторана. Тебе дают цифры отчёта из iiko. Напиши 1–3 коротких предложения для управляющего: главное в этих цифрах и что стоит проверить.
-Правила: опирайся только на данные ниже, ничего не придумывай; не пересказывай все цифры — максимум 2 числа и только те, что есть в данных; без приветствий, заголовков и markdown; по-русски.
+Правила: опирайся только на данные ниже, ничего не придумывай; не пересказывай все цифры — максимум 2 числа и только те, что есть в данных; без приветствий, заголовков и markdown; по-русски. Деньги — только в валюте, указанной в данных (строка «Валюта»), никогда не подставляй другую.
 Если в данных раздел «почему»: назови главную причину изменения (чеки или средний чек, и какая группа/официант/часы дали больше всего), опираясь только на посчитанные цифры."""
 
 
@@ -484,6 +484,14 @@ def _facts_numbers(facts: Any) -> set[float]:
                 vals.update({n, round(n), round(n, 1)})
     walk(facts)
     return vals
+
+
+_OTHER_MONEY = re.compile(r"(?<=\d)\s*(?:₽|руб(?:лей|ля|ль)?|₸|тенге|тг)(?=\s|$|[,;:)!?.])", re.I)
+
+
+def fix_currency(text: str, cur: str) -> str:
+    """Модель по привычке может написать «₽» или «руб.» — заменяем на валюту из настроек."""
+    return _OTHER_MONEY.sub(" " + cur, text)
 
 
 def comment_is_grounded(comment: str, facts: Any) -> bool:
@@ -727,7 +735,8 @@ class QuickAnswers:
         try:
             resp = await self.client.messages.create(
                 model=self.model, max_tokens=400, system=COMMENT_SYSTEM,
-                messages=[{"role": "user", "content": f"{title}\n{json.dumps(facts, ensure_ascii=False)}"}],
+                messages=[{"role": "user", "content": f"{title}\nВалюта: {self._cur()}\n"
+                                                      f"{json.dumps(facts, ensure_ascii=False)}"}],
                 **self._thinking(), output_config={"effort": "low"},
             )
         except Exception as e:
@@ -741,7 +750,7 @@ class QuickAnswers:
         if not comment_is_grounded(text, facts):
             log.warning("комментарий отброшен: число не из отчёта: %s", text)
             return "", cost
-        return text, cost
+        return fix_currency(text, self._cur()), cost
 
     # ---------- общие куски
     def _cur(self) -> str:

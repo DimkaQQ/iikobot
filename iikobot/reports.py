@@ -692,16 +692,19 @@ class ReportBook:
             self.data["subscriptions"][sid]["last"] = key
             self.save()
 
-    def migrate_daily(self, at: str, chats: list[int]) -> bool:
-        """Старая настройка DAILY_REPORT_TIME → рассылки, которые можно менять кнопками. Один раз."""
+    def migrate_daily(self, at: str, chats: list[int], now: datetime | None = None) -> bool:
+        """Старая настройка DAILY_REPORT_TIME → рассылки, которые можно менять кнопками. Один раз.
+        Если сегодняшнее время уже прошло — сегодня не присылаем (раньше бот после перезапуска тоже не присылал)."""
         if self.data["meta"].get("daily_migrated"):
             return False
         t = parse_time(at)
         if t:
             for chat in chats:
                 if not any(s.get("owner") == chat for s in self.data["subscriptions"].values()):
-                    self.save_subscription(chat, {"name": "Утренний отчёт", "when": "daily", "time": t,
-                                                  "period": "yesterday", "parts": ["report"]})
+                    sub = self.save_subscription(chat, {"name": "Утренний отчёт", "when": "daily", "time": t,
+                                                        "period": "yesterday", "parts": ["report"]})
+                    if now is not None and now.strftime("%H:%M") >= t:
+                        self.data["subscriptions"][sub["id"]]["last"] = f"{now.date().isoformat()} {t}"
         self.data["meta"]["daily_migrated"] = time.time()
         self.save()
         return bool(t)

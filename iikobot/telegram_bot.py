@@ -753,7 +753,7 @@ class IikoBot:
         custom = os.getenv("DAILY_REPORT_PROMPT", "").strip()   # свой текст — тогда отвечает полный ассистент
         if not custom:
             # обычный утренний отчёт теперь — рассылка, которую каждый меняет кнопками (/mailing)
-            if self.svc.book.migrate_daily(at, chats):
+            if self.svc.book.migrate_daily(at, chats, datetime.now(self.svc.tz)):
                 log.info("DAILY_REPORT_TIME перенесён в рассылки (/mailing) для %s", chats)
             return
         log.info("Ежедневный отчёт в %s (%s) для %s", at, tz, chats)
