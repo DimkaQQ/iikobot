@@ -41,3 +41,21 @@ def test_plural_checks_and_minus():
 
 def test_tz_name():
     assert tz_name("Asia/Almaty") == "по Алматы" and tz_name("Europe/Moscow") == "по Москве"
+
+
+async def test_ask_assistant_skips_router(monkeypatch, tmp_path):
+    from iikobot.config import Settings
+    from iikobot.services import Services
+    from tests.test_quick import ORG, Fake
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("DB_ENABLED", "false")
+    monkeypatch.chdir(tmp_path)
+    sv = Services(Settings("", "", "", True, "claude-opus-5-5", "", {1}, ORG, demo=True))
+    fake = Fake(agent=["Неделя ровная, главное — горячее."])
+    sv.quick.client = sv.assistant.client = fake
+    try:
+        ans = await sv.ask_assistant(1, "Подготовь текст для руководителя. Разделы: Группы блюд")
+    finally:
+        await sv.close()
+    assert ans.text.startswith("Неделя ровная") and ans.kind == "smart"
+    assert all(c.get("agent") for c in fake.calls)       # маршрутизатор не спрашивали

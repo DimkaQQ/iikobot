@@ -342,7 +342,17 @@ td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.
 .steps li.done { color: var(--ink); }
 .steps li.fail { color: var(--negative); }
 .report-sec + .report-sec { margin-top: var(--gap); }
-.report-actions { position: sticky; bottom: calc(var(--tabbar-h) + var(--safe-b) + 8px); z-index: 5; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-panel); padding: 10px; margin-top: var(--gap); box-shadow: 0 6px 20px rgb(0 0 0 / 0.08); }
+.report-actions { margin: 0 0 var(--gap); }
+/* на телефоне — ровная сетка 2×N, «Текст для руководителя» во всю ширину */
+@media (max-width: 719px) {
+  .report-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .report-actions .btn { width: 100%; justify-content: center; min-width: 0; }
+  .report-actions .btn.wide, .report-actions .btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+.selectable, .selectable * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.msg-copy { display: flex; width: max-content; align-items: center; gap: 5px; margin-top: 6px; white-space: normal; padding: 4px 0; border: 0; background: none; color: var(--muted); font-size: 13px; -webkit-user-select: none; user-select: none; }
+.msg-copy:hover { color: var(--accent); }
+.panel-head .link-btn { display: inline-flex; align-items: center; gap: 5px; }
 .ai-text { white-space: pre-wrap; font-size: 15px; line-height: 1.55; }
 
 /* ---------------------------------------------------------------- вход */
@@ -396,7 +406,6 @@ td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.
   .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .composer { left: 232px; bottom: 0; padding: 12px 32px calc(12px + var(--safe-b)); }
   .chat { max-width: 820px; }
-  .report-actions { bottom: 12px; }
   .toast { bottom: 24px; }
   .sheet { inset: 0 0 0 auto; width: 380px; max-height: none; border-radius: 0; transform: translateX(100%); }
   .sheet .grab { display: none; }

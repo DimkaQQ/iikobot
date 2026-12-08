@@ -351,7 +351,7 @@ class WebApp:
         if lock.locked():
             raise web.HTTPConflict(text="Ещё отвечаю на предыдущий вопрос")
         async with lock:
-            ans = await self.svc.ask(key, text)
+            ans = await (self.svc.ask_assistant(key, text) if body.get("smart") else self.svc.ask(key, text))
         for a in ans.actions:
             a.chat_id = key
         return web.json_response({

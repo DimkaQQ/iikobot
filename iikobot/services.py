@@ -293,6 +293,13 @@ class Services:
             a.cost += b.cost
         return a
 
+    async def ask_assistant(self, key: Any, question: str, user: Any = None) -> Answer:
+        """Сразу полному ассистенту, без маршрутизатора: например, «напиши текст для руководителя» по уже
+        собранному отчёту — иначе маршрутизатор увидит названия разделов и соберёт ещё один готовый отчёт."""
+        plan = Plan(secrets.token_hex(5), key, self._user(key, user), question, [], question, 0.0)
+        self._check_limit(plan)
+        return (await self.execute(plan))[0]
+
     async def _quick_answer(self, conv: Conversation, route: Route | list[Route], user: str, question: str,
                             extra_cost: float = 0.0) -> Answer:
         routes = [route] if isinstance(route, Route) else list(route)

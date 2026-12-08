@@ -1,6 +1,6 @@
 // Экраны. Все цифры приходят готовыми из тех же отчётов iiko, что использует бот (/api/data/<инструмент>).
 import {
-  api, args, data, deltaHTML, deps, download, errorHTML, esc, fmt, fmtDateShort, fmtDay, fmtRange, fmtTime,
+  api, args, copyText, data, deltaHTML, deps, download, errorHTML, esc, fmt, fmtDateShort, fmtDay, fmtRange, fmtTime,
   haptic, icon, load, moneyHTML, openLink, prevRange, range, scopeLabel, skeleton, state, today, toast,
 } from './core.js';
 
@@ -559,15 +559,15 @@ export async function reports(root, q) {
     haptic('success');
     const secs = done.map((x) => ({ title: x.title, result_id: x.d.result_id }));
     out.innerHTML = `<header class="page-head"><h1 style="font-size:20px">${esc(title)}</h1><p class="finding">Сформировано ${new Date().toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}${state.me?.demo ? '. Демо-данные.' : ''}</p></header>
-      ${done.map((x) => `<section class="panel report-sec"><div class="panel-head"><h2>${esc(x.title)}</h2><span class="meta">${esc(prettyPeriod(x.d.период) || (x.d.на_момент ? `на ${cellText('', x.d.на_момент)}` : ''))}</span></div><div data-prev="${x.key}"></div></section>`).join('')}
-      <div class="panel" id="ai" hidden><div class="panel-head"><h2>Текст для руководителя</h2></div><div class="ai-text" id="ai-text"></div></div>
       <div class="report-actions actions">
         <button class="btn primary" id="x">${icon('download', 18)}Excel</button>
         <button class="btn" id="gs" ${me.features.sheets ? '' : 'aria-disabled="true" title="Google Таблицы не подключены (см. README)"'}>${icon('table', 18)}Google Таблица</button>
         ${me.features.telegram_send ? `<button class="btn" id="tgsend">${icon('plane', 18)}В Telegram</button>` : ''}
         <button class="btn" id="pr">${icon('print', 18)}PDF</button>
-        ${me.features.assistant ? `<button class="btn" id="aitext">${icon('spark', 18)}Текст для руководителя</button>` : ''}
-      </div>`;
+        ${me.features.assistant ? `<button class="btn wide" id="aitext">${icon('spark', 18)}Текст для руководителя</button>` : ''}
+      </div>
+      <div class="panel" id="ai" hidden><div class="panel-head"><h2>Текст для руководителя</h2><button class="link-btn" id="ai-copy" hidden>${icon('copy', 16)}Копировать</button></div><div class="ai-text selectable" id="ai-text"></div></div>
+      ${done.map((x) => `<section class="panel report-sec"><div class="panel-head"><h2>${esc(x.title)}</h2><span class="meta">${esc(prettyPeriod(x.d.период) || (x.d.на_момент ? `на ${cellText('', x.d.на_момент)}` : ''))}</span></div><div data-prev="${x.key}"></div></section>`).join('')}`;
     let salesTotals = false;
     for (const x of done) {
       const sales = ['sales_summary', 'sales_breakdown'].includes(SECTIONS[x.key][1]);
@@ -588,10 +588,13 @@ export async function reports(root, q) {
       const b = e.currentTarget, was = b.innerHTML; b.disabled = true; b.innerHTML = '<span class="spin"></span>Пишу…';
       const box = out.querySelector('#ai'); box.hidden = false; out.querySelector('#ai-text').innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
       try {
-        const res = await api('/api/chat', { thread: 'report', fresh: true, text: `Подготовь текст отчёта для руководителя сети: ${scopeLabel()} (${deps().join(', ')}), период ${r.from} — ${r.to}. Разделы: ${done.map((x) => x.title).join(', ')}. Коротко: главное, что выросло/упало и почему по данным, что требует внимания. Без таблиц и графиков.` });
+        // smart: сразу ассистенту — это просьба написать текст, а не собрать ещё один готовый отчёт
+        const res = await api('/api/chat', { thread: 'report', fresh: true, smart: true, text: `Подготовь текст отчёта для руководителя сети: ${scopeLabel()} (${deps().join(', ')}), период ${r.from} — ${r.to}. Разделы: ${done.map((x) => x.title).join(', ')}. Коротко, обычным текстом для мессенджера: главное, что выросло/упало и почему по данным, что требует внимания. Без таблиц, графиков и markdown.` });
         out.querySelector('#ai-text').textContent = res.text;
+        out.querySelector('#ai-copy').hidden = false;
       } catch (er) { out.querySelector('#ai-text').textContent = er.message; } finally { b.disabled = false; b.innerHTML = was; }
     });
+    out.querySelector('#ai-copy').addEventListener('click', () => copyText(out.querySelector('#ai-text').textContent));
     out.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 }
@@ -692,12 +695,13 @@ export async function assistant(root) {
       return;
     }
     chat.innerHTML = chatLog.map(msgHTML).join('');
+    chat.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(chatLog[+b.dataset.copy].text)));
     bindActions();
   };
   const msgHTML = (m, i) => {
     if (m.role === 'me') return `<div class="msg me">${m.voice ? `<div class="voice">${icon('mic', 14)}голосом</div>` : ''}${esc(m.text)}</div>`;
     if (m.pending) return '<div class="msg bot"><span class="typing" aria-label="Думаю"><i></i><i></i><i></i></span></div>';
-    return `<div class="msg bot">${linkify(esc(m.text))}${(m.images || []).map((im) => `<img src="${im.src}" alt="${esc(im.caption || 'График')}">`).join('')}${(m.actions || []).map((a) => `<div class="act" data-i="${i}" data-a="${esc(a.id)}">${esc(a.summary)}${a.done ? `<div style="margin-top:6px"><b>${esc(a.done)}</b></div>` : `<div class="actions"><button class="btn primary" data-yes>Выполнить</button><button class="btn" data-no>Отмена</button></div>`}</div>`).join('')}${m.sources ? `<details class="sources"><summary>${m.source_errors ? 'Откуда данные (есть ошибки)' : 'Откуда данные'}</summary><div>${linkify(esc(m.sources))}</div></details>` : ''}${(m.links || []).length ? `<div class="sources">${m.links.map((l) => linkify(esc(l))).join('<br>')}</div>` : ''}</div>`;
+    return `<div class="msg bot selectable">${linkify(esc(m.text))}${(m.images || []).map((im) => `<img src="${im.src}" alt="${esc(im.caption || 'График')}">`).join('')}${(m.actions || []).map((a) => `<div class="act" data-i="${i}" data-a="${esc(a.id)}">${esc(a.summary)}${a.done ? `<div style="margin-top:6px"><b>${esc(a.done)}</b></div>` : `<div class="actions"><button class="btn primary" data-yes>Выполнить</button><button class="btn" data-no>Отмена</button></div>`}</div>`).join('')}${m.sources ? `<details class="sources"><summary>${m.source_errors ? 'Откуда данные (есть ошибки)' : 'Откуда данные'}</summary><div>${linkify(esc(m.sources))}</div></details>` : ''}${(m.links || []).length ? `<div class="sources">${m.links.map((l) => linkify(esc(l))).join('<br>')}</div>` : ''}${m.text ? `<button type="button" class="msg-copy" data-copy="${i}" aria-label="Копировать ответ">${icon('copy', 15)}Копировать</button>` : ''}</div>`;
   };
   const bindActions = () => chat.querySelectorAll('.act').forEach((box) => {
     const go = async (confirm) => {

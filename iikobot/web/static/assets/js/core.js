@@ -206,6 +206,21 @@ export function backButton(show) { if (inTelegram && tg.BackButton) show ? tg.Ba
 
 // ---------------------------------------------------------------- мелкие компоненты
 let toastTimer;
+// копирование: в Telegram на iPhone долгое нажатие не всегда выделяет текст, поэтому есть кнопка
+export async function copyText(text) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch { /* старый WebView — ниже */ }
+  if (!ok) {
+    const t = document.createElement('textarea');
+    t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    document.body.appendChild(t); t.select(); t.setSelectionRange(0, text.length);
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    t.remove();
+  }
+  haptic(ok ? 'success' : 'error');
+  toast(ok ? 'Скопировано' : 'Не получилось скопировать', ok ? 'success' : 'error');
+}
+
 export function toast(text, kind) {
   let el = document.querySelector('.toast');
   if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
@@ -271,6 +286,7 @@ const P = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   down: '<path d="m7 10 5 5 5-5"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
   logout: '<path d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4"/><path d="M10 8l-4 4 4 4M6 12h10"/>',
