@@ -53,6 +53,7 @@ async def check_iiko(s: Settings) -> None:
         rows = await iiko.olap("SALES", ["Department"], ["DishDiscountSumInt"], y, y, dep_filter)
         total = sum(float(r.get("DishDiscountSumInt") or 0) for r in rows)
         report(OK, f"iiko: продажи за вчера ({y}) получены: {total:,.0f}".replace(",", " "))
+        await check_rights(iiko, deps, y)
     except Exception as e:
         hint = ""
         text = str(e)
@@ -67,6 +68,29 @@ async def check_iiko(s: Settings) -> None:
         report(BAD, f"iiko: ошибка — {type(e).__name__}: {text[:300]}", hint)
     finally:
         await iiko.close()
+
+
+async def check_rights(iiko, deps: list, y: date) -> None:
+    """У пользователя iiko «только на чтение» часто нет прав на часть разделов — проверяем каждый заранее."""
+    dep = next((d for d in deps if d.get("type") == "DEPARTMENT"), None)
+    probes = [
+        ("сотрудники", lambda: iiko.employees()),
+        ("склады и остатки", lambda: iiko.store_balances(f"{y}T23:00:00")),
+        ("кассовые смены", lambda: iiko.call("GET", "/v2/cashshifts/list",
+                                             [("openDateFrom", y.isoformat()), ("openDateTo", y.isoformat()),
+                                              ("status", "ANY")])),
+    ]
+    if dep:
+        probes.append(("явки сотрудников", lambda: iiko.call(
+            "GET", f"/employees/attendance/department/{dep['id']}",
+            [("from", y.isoformat()), ("to", y.isoformat())])))
+    for name, probe in probes:
+        try:
+            await probe()
+            report(OK, f"iiko: доступ к разделу «{name}» есть")
+        except Exception as e:
+            report(WARN, f"iiko: нет доступа к разделу «{name}» — {str(e)[:200]}",
+                   "Выдайте пользователю iiko право на этот раздел, иначе соответствующий отчёт не будет работать")
 
 
 async def check_claude(s: Settings) -> None:

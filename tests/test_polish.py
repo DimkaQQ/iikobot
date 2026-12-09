@@ -16,7 +16,8 @@ class RateLimitError(Exception):
 
 
 def test_friendly_error_hides_tech_details():
-    assert "ANTHROPIC_API_KEY" in friendly_error(AuthenticationError("401 invalid x-api-key"))
+    t = friendly_error(AuthenticationError("401 invalid x-api-key"))
+    assert "администратор" in t and ".env" not in t
     assert "через минуту" in friendly_error(RateLimitError("429"))
     text = friendly_error(KeyError("boom"))
     assert "KeyError" not in text and "boom" not in text

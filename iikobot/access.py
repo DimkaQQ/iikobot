@@ -33,6 +33,14 @@ def active_org(default: OrgConfig) -> OrgConfig:
     return _ORG.get() or default
 
 
+def restricted_departments() -> set[str] | None:
+    """Рестораны управляющего, который сейчас спрашивает; None — ограничений нет (директор)."""
+    org = _ORG.get()
+    if org is None or org.raw_api or not org.allowed_departments:
+        return None
+    return set(org.allowed_departments)
+
+
 @dataclass
 class Member:
     id: int
@@ -71,6 +79,8 @@ class AccessBook:
         self._lock = threading.Lock()
         self.members: dict[int, Member] = {}
         self.invites: dict[str, dict[str, Any]] = {}
+        # убранные директором: доступа нет, даже если id остался в TELEGRAM_ALLOWED_USERS / ADMIN_USERS
+        self.blocked: set[int] = set()
         self._load()
 
     # ---------- хранение
@@ -88,12 +98,13 @@ class AccessBook:
             except (KeyError, ValueError, TypeError):
                 continue
         self.invites = {k: v for k, v in (data.get("invites") or {}).items() if v.get("expires", 0) > time.time()}
+        self.blocked = {int(x) for x in data.get("blocked") or [] if str(x).lstrip("-").isdigit()}
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"members": [m.__dict__ for m in self.members.values()],
-                                   "invites": self.invites}, ensure_ascii=False, indent=1), encoding="utf-8")
+                                   "invites": self.invites, "blocked": sorted(self.blocked)}, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
     # ---------- люди
@@ -102,6 +113,9 @@ class AccessBook:
 
     def list(self) -> list[Member]:
         return sorted(self.members.values(), key=lambda m: (m.role != "director", m.name.casefold()))
+
+    def is_blocked(self, uid: int) -> bool:
+        return int(uid) in self.blocked
 
     def directors(self) -> list[int]:
         return [m.id for m in self.members.values() if m.role == "director"]
@@ -123,17 +137,17 @@ class AccessBook:
             m = Member(int(uid), (name or (old.name if old else "") or str(uid)).strip()[:80], role,
                        restaurants if role == "manager" else [])
             self.members[m.id] = m
+            self.blocked.discard(m.id)
             self._save()
         return m
 
     def remove(self, uid: int) -> None:
         with self._lock:
             m = self.members.get(int(uid))
-            if m is None:
-                return
-            if m.role == "director" and self.directors() == [m.id]:
+            if m is not None and m.role == "director" and self.directors() == [m.id]:
                 raise ValueError("Это единственный директор — его нельзя удалить")
-            del self.members[m.id]
+            self.members.pop(int(uid), None)
+            self.blocked.add(int(uid))
             self._save()
 
     # ---------- приглашения (ссылка на бота)
@@ -166,6 +180,7 @@ class AccessBook:
                 return old                      # директора приглашением не понизить
             m = Member(int(uid), inv.get("name") or name or str(uid), inv["role"], inv["restaurants"])
             self.members[m.id] = m
+            self.blocked.discard(m.id)              # новое приглашение возвращает доступ
             self._save()
         return m
 

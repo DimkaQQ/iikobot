@@ -16,23 +16,24 @@ export function head(title, sub = '', right = '') {
 
 function changeCell(v, goodUp = true) {
   if (v == null) return '<span class="dash">—</span>';
-  const r = Math.round(v * 10) / 10;
+  const r = Math.sign(v) * Math.round(Math.abs(v) * 10) / 10;   // −57,5 → −5,8, как в тексте (а не −5,7)
   const cls = r === 0 ? '' : (r > 0) === goodUp ? 'pos' : 'neg';
   return `<span class="${cls}">${r > 0 ? '+' : r < 0 ? '−' : ''}${fmt.dec(Math.abs(r), 1)}%</span>`;
 }
 
 // таблица с сортировкой по клику на заголовок
 function table(el, cols, rows, { sort, limit = 100, empty = 'Нет данных за этот период' } = {}) {
-  let s = sort || null, shown = limit;
+  let s = sort || null, shown = limit, emptyNow = empty;
+  const cc = (c) => `${c.num ? 'n' : ''} ${c.cls || ''} ${c.m === false ? 'm-hide' : ''}`;   // m:false — на телефоне скрыта
   const draw = () => {
-    if (!rows.length) { el.innerHTML = `<p class="empty">${esc(empty)}</p>`; return; }
+    if (!rows.length) { el.innerHTML = `<p class="empty">${esc(emptyNow)}</p>`; return; }
     const sorted = s ? [...rows].sort((a, b) => {
       const x = cols.find((c) => c.key === s.key), va = x.sortVal ? x.sortVal(a) : a[s.key], vb = x.sortVal ? x.sortVal(b) : b[s.key];
       const r = (typeof va === 'number' || typeof vb === 'number') ? (va ?? -Infinity) - (vb ?? -Infinity) : String(va ?? '').localeCompare(String(vb ?? ''), 'ru');
       return s.dir === 'asc' ? r : -r;
     }) : rows;
     const part = sorted.slice(0, shown);
-    el.innerHTML = `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th class="${c.num ? 'n' : ''}" ${s?.key === c.key ? `aria-sort="${s.dir === 'asc' ? 'ascending' : 'descending'}"` : ''}><button data-k="${c.key}">${esc(c.title)}${s?.key === c.key ? (s.dir === 'asc' ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}</tr></thead><tbody>${part.map((r) => `<tr>${cols.map((c) => `<td class="${c.num ? 'n' : ''} ${c.cls || ''}">${c.html ? c.html(r) : esc(r[c.key] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${sorted.length > shown ? `<div class="more-rows"><button class="link-btn" data-more>Показать ещё ${Math.min(100, sorted.length - shown)} из ${sorted.length - shown}</button></div>` : ''}`;
+    el.innerHTML = `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th class="${cc(c)}" ${s?.key === c.key ? `aria-sort="${s.dir === 'asc' ? 'ascending' : 'descending'}"` : ''}><button data-k="${c.key}">${esc(c.title)}${s?.key === c.key ? (s.dir === 'asc' ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}</tr></thead><tbody>${part.map((r) => `<tr>${cols.map((c) => `<td class="${cc(c)}">${c.html ? c.html(r) : esc(r[c.key] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${sorted.length > shown ? `<div class="more-rows"><button class="link-btn" data-more>Показать ещё ${Math.min(100, sorted.length - shown)} из ${sorted.length - shown}</button></div>` : ''}`;
     el.querySelectorAll('th button').forEach((b) => b.addEventListener('click', () => {
       const k = b.dataset.k, c = cols.find((x) => x.key === k);
       s = s?.key === k ? { key: k, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key: k, dir: c.num ? 'desc' : 'asc' };
@@ -41,7 +42,8 @@ function table(el, cols, rows, { sort, limit = 100, empty = 'Нет данных
     el.querySelector('[data-more]')?.addEventListener('click', () => { shown += 100; draw(); });
   };
   draw();
-  return { set(r) { rows = r; shown = limit; draw(); } };
+  // set(rows, «почему пусто»): при поиске — «Ничего не найдено», а не «нет данных за период»
+  return { set(r, why) { rows = r; shown = limit; emptyNow = why || empty; draw(); } };
 }
 
 // выгрузка одного или нескольких сохранённых результатов iiko в Excel
@@ -92,8 +94,23 @@ export async function overview(root) {
     root.querySelectorAll('section.panel').forEach((n) => { n.hidden = true; });   // без данных — без пустых карточек
     return;
   }
-  const s = summary.итого || {}, ch = summary['изменение_%'] || {}, prev = summary.предыдущий_период?.итого || {};
-  const base = `к ${fmtRange(pr)}`;
+  const s = summary.итого || {};
+  let ch = summary['изменение_%'] || {}, prev = summary.предыдущий_период?.итого || {};
+  let base = `к ${fmtRange(pr)}`, prevName = fmtRange(pr);
+  // «Сегодня» сравниваем не с целым вчерашним днём (иначе днём всегда «−50%»), а со вчера к этому же времени
+  if (r.from === r.to && r.to === todayISO) {
+    const now = new Date(), h = now.getHours() + now.getMinutes() / 60;
+    try {
+      const y = await data('sales_breakdown', args({ group_by: 'hour' }, pr));
+      const sum = (k) => (y.строки || []).reduce((a, x) => a + (x[k] || 0) * Math.max(0, Math.min(1, h - Number(x.hour))), 0);
+      const p = { выручка_со_скидкой: sum('выручка_со_скидкой'), чеков: sum('чеков'), гостей: sum('гостей'), себестоимость: sum('себестоимость') };
+      p.средний_чек = p.чеков ? p.выручка_со_скидкой / p.чеков : null;
+      p['фудкост_%'] = p.выручка_со_скидкой ? (p.себестоимость / p.выручка_со_скидкой) * 100 : null;
+      const pc = (a, b) => (a != null && b ? ((a - b) / b) * 100 : null);
+      ch = { выручка_со_скидкой: pc(s.выручка_со_скидкой, p.выручка_со_скидкой), чеков: pc(s.чеков, p.чеков), гостей: pc(s.гостей, p.гостей), средний_чек: pc(s.средний_чек, p.средний_чек) };
+      prev = p; base = `к вчера до ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`; prevName = 'вчера к этому времени';
+    } catch { ch = {}; prev = {}; base = ''; }
+  }
   kpis.innerHTML = `
     <div class="kpi"><div class="kpi-label">Выручка со скидкой</div><div class="kpi-value">${moneyHTML(s.выручка_со_скидкой)}</div>${deltaHTML(ch.выручка_со_скидкой, true, base)}</div>
     <div class="kpi"><div class="kpi-label">Чеков</div><div class="kpi-value">${n0(s.чеков)}</div>${deltaHTML(ch.чеков, true)}</div>
@@ -102,7 +119,7 @@ export async function overview(root) {
     <div class="kpi"><div class="kpi-label">Фудкост</div><div class="kpi-value">${s['фудкост_%'] == null ? '<span class="dash">—</span>' : fmt.dec(s['фудкост_%'], 1) + '<span class="unit">%</span>'}</div>${deltaHTML(s['фудкост_%'] != null && prev['фудкост_%'] != null ? s['фудкост_%'] - prev['фудкост_%'] : null, false, '', ' п.п.')}</div>`;
   const rc = ch.выручка_со_скидкой;
   let finding = `${esc(scopeLabel())}, ${esc(fmtRange(r))}: выручка <b>${fmt.money(s.выручка_со_скидкой)}</b>`;
-  if (rc != null && prev.выручка_со_скидкой) finding += rc === 0 ? `, как ${esc(fmtRange(pr))}` : ` — на ${fmt.dec(Math.abs(rc), 1)}% ${rc > 0 ? 'больше' : 'меньше'}, чем ${esc(fmtRange(pr))}`;
+  if (rc != null && prev.выручка_со_скидкой) finding += Math.round(Math.abs(rc) * 10) === 0 ? `, как ${esc(prevName)}` : ` — на ${fmt.dec(Math.round(Math.abs(rc) * 10) / 10, 1)}% ${rc > 0 ? 'больше' : 'меньше'}, чем ${esc(prevName)}`;
   if (s.средний_чек != null) finding += `; средний чек ${fmt.money(s.средний_чек)}`;
   finding += '.';
   if (r.from <= todayISO && r.to >= todayISO) finding += ' День ещё идёт — сегодняшние цифры неполные.';
@@ -152,7 +169,11 @@ export async function overview(root) {
     if (cash.status === 'fulfilled') {
       const c = cash.value, bad = (c.смены || []).filter((x) => Math.abs(x.расхождение || 0) >= 0.01);
       const una = (c.смены || []).filter((x) => x.статус === 'UNACCEPTED');
-      if (bad.length) push('bad', `Расхождения в кассе: ${bad.length} ${plural(bad.length, 'смена', 'смены', 'смен')}`, `итого ${fmt.money(c.итого?.расхождение)}`, '#/cash');
+      if (bad.length) {
+        const sh = bad.filter((x) => x.расхождение < 0), ov = bad.filter((x) => x.расхождение > 0);
+        const parts = [sh.length && `недостача ${fmt.money(sh.reduce((a, x) => a + x.расхождение, 0))}`, ov.length && `излишек +${fmt.money(ov.reduce((a, x) => a + x.расхождение, 0))}`].filter(Boolean);
+        push(sh.length ? 'bad' : 'warn', `Расхождения в кассе: ${bad.length} ${plural(bad.length, 'смена', 'смены', 'смен')}`, parts.join(', '), '#/cash');
+      }
       if (una.length) push('warn', `Не приняты смены: ${una.length}`, 'закрытые, но не принятые в iiko', '#/cash');
       if (!bad.length && !una.length && (c.итого?.смен ?? 0) === 0) push('', 'Кассовых смен за период нет', '', '#/cash');
       else if (!bad.length && !una.length) push('ok', 'Касса без расхождений', `${c.итого?.смен ?? 0} ${plural(c.итого?.смен ?? 0, 'смена', 'смены', 'смен')} за период`, '#/cash');
@@ -223,7 +244,7 @@ export async function overview(root) {
       { key: 'выручка_со_скидкой', title: 'Выручка', num: true, html: (x) => moneyHTML(x.выручка_со_скидкой) },
       { key: 'чеков', title: 'Чеков', num: true, html: (x) => n0(x.чеков) },
       { key: 'средний_чек', title: 'Ср. чек', num: true, html: (x) => fmt.money(x.средний_чек) },
-      { key: 'гостей', title: 'Гостей', num: true, html: (x) => n0(x.гостей) },
+      { key: 'гостей', title: 'Гостей', num: true, m: false, html: (x) => n0(x.гостей) },
       { key: 'фудкост_%', title: 'Фудкост', num: true, html: (x) => pct(x['фудкост_%']) },
     ], summary.по_подразделениям || [], { sort: { key: 'выручка_со_скидкой', dir: 'desc' } });
   }
@@ -248,6 +269,9 @@ function tabs(active) {
 
 // незакрытая явка: в iiko нет даты конца (у нас — текст «на смене…» вместо даты)
 const isOpenShift = (x) => !x.конец || !/^\d{4}-\d\d-\d\d/.test(String(x.конец));
+const WD_SHORT = { Понедельник: 'Пн', Вторник: 'Вт', Среда: 'Ср', Четверг: 'Чт', Пятница: 'Пт', Суббота: 'Сб', Воскресенье: 'Вс' };
+// расхождение кассы: недостача — красным, излишек — цветом предупреждения
+const diffCell = (v) => (Math.abs(v || 0) < 0.01 ? '<span class="dash">0</span>' : `<span class="${v < 0 ? 'neg' : 'warn-text'}">${v > 0 ? '+' : ''}${fmt.money(v)}</span>`);
 const DIMS = [['dish', 'Блюда'], ['dish_group', 'Группы'], ['dish_category', 'Категории'], ['waiter', 'Официанты'], ['day', 'По дням'],
   ['hour', 'По часам'], ['weekday', 'Дни недели'], ['pay_type', 'Оплаты'], ['order_type', 'Тип заказа'], ['discount_type', 'Скидки'], ['department', 'Рестораны']];
 
@@ -284,20 +308,20 @@ export async function sales(root, q) {
       const sorted = [...rows].filter((x) => x.выручка_со_скидкой > 0 || by === 'day');
       chart.style.marginBottom = '14px';
       if (by === 'day') C().line(chart, { labels: sorted.map((x) => fmtDateShort(x.day)), series: [{ name: 'Выручка', values: sorted.map((x) => x.выручка_со_скидкой) }], height: 220, format: fmt.money, tickFormat: fmt.compact });
-      else C().bars(chart, { labels: sorted.map((x) => by === 'hour' ? String(x.hour).padStart(2, '0') : String(x.weekday).replace(/^\d+\.\s*/, '').slice(0, 2)), values: sorted.map((x) => x.выручка_со_скидкой), height: 200, format: fmt.money, tickFormat: fmt.compact });
+      else C().bars(chart, { labels: sorted.map((x) => by === 'hour' ? String(x.hour).padStart(2, '0') : WD_SHORT[String(x.weekday).replace(/^\d+\.\s*/, '')] || String(x.weekday).slice(0, 2)), values: sorted.map((x) => x.выручка_со_скидкой), height: 200, format: fmt.money, tickFormat: fmt.compact });
     }
     const maxRev = Math.max(...rows.map((x) => x.выручка_со_скидкой || 0)) || 1;
     const cols = [
       { key: labelKey, title: { day: 'День', hour: 'Час', weekday: 'День недели' }[by] || DIMS.find(([k]) => k === by)[1], cls: 'name', html: (x) => esc(label(x)), sortVal: (x) => (by === 'hour' ? +x.hour : x[labelKey]) },
       { key: 'выручка_со_скидкой', title: 'Выручка', num: true, html: (x) => `${moneyHTML(x.выручка_со_скидкой)}<span class="cell-bar" style="width:${Math.max(1, (x.выручка_со_скидкой / maxRev) * 100)}%;margin-left:auto"></span>` },
       { key: 'доля_выручки_%', title: 'Доля', num: true, html: (x) => pct(x['доля_выручки_%']) },
-      { key: 'блюд_шт', title: 'Блюд', num: true, html: (x) => n0(x.блюд_шт) },
-      { key: 'чеков', title: 'Чеков', num: true, html: (x) => n0(x.чеков) },
+      { key: 'блюд_шт', title: 'Блюд', num: true, m: false, html: (x) => n0(x.блюд_шт) },
+      { key: 'чеков', title: 'Чеков', num: true, m: false, html: (x) => n0(x.чеков) },
     ];
-    if (compare) cols.push({ key: 'изменение_выручки_%', title: `К ${fmtRange(pr)}`, num: true, html: (x) => changeCell(x['изменение_выручки_%']) });
+    if (compare) cols.push({ key: 'изменение_выручки_%', title: 'К прошлому', num: true, html: (x) => changeCell(x['изменение_выручки_%']) });
     const tbl = table(el, cols, rows, { sort: ['hour', 'day', 'weekday'].includes(by) ? null : { key: 'выручка_со_скидкой', dir: 'desc' } });
     const qi = $(root, '#q');
-    qi?.addEventListener('input', () => { const s = qi.value.trim().toLowerCase(); tbl.set(s ? rows.filter((x) => String(label(x)).toLowerCase().includes(s)) : rows); });
+    qi?.addEventListener('input', () => { const s = qi.value.trim().toLowerCase(); tbl.set(s ? rows.filter((x) => String(label(x)).toLowerCase().includes(s)) : rows, s && `Ничего не найдено по «${qi.value.trim()}»`); });
     if (d.примечание_чеки) el.insertAdjacentHTML('beforeend', `<p class="more-rows">${esc(d.примечание_чеки)}</p>`);
   }, { lines: 8 });
 }
@@ -321,7 +345,7 @@ export async function menu(root) {
       { key: 'блюдо', title: 'Блюдо', cls: 'name', html: (x) => `${esc(x.блюдо)}<span class="sub">${esc(x.группа || '')}</span>` },
       { key: 'класс', title: 'Класс', cls: 'tags', sortVal: (x) => `${x.ABC_выручка}${x.ABC_количество}${x.ABC_прибыль ?? ''}`, html: (x) => `${tag(x.ABC_выручка)} ${tag(x.ABC_количество)} ${tag(x.ABC_прибыль ?? '—')}` },
       { key: 'выручка', title: 'Выручка', num: true, html: (x) => moneyHTML(x.выручка) },
-      { key: 'продано_шт', title: 'Продано', num: true, html: (x) => n0(x.продано_шт) },
+      { key: 'продано_шт', title: 'Продано', num: true, m: false, html: (x) => n0(x.продано_шт) },
       { key: 'фудкост_%', title: 'Фудкост', num: true, html: (x) => `<span class="${(x['фудкост_%'] || 0) > 40 ? 'neg' : ''}">${pct(x['фудкост_%'])}</span>` },
       { key: 'валовая_прибыль', title: 'Прибыль', num: true, html: (x) => moneyHTML(x.валовая_прибыль) },
     ], rows, { sort: { key: 'выручка', dir: 'desc' } });
@@ -355,11 +379,11 @@ export async function waiters(root) {
       { key: 'чеков', title: 'Чеков', num: true, html: (x) => n0(x.чеков) },
       { key: 'гостей', title: 'Гостей', num: true, html: (x) => n0(x.гостей) },
       { key: 'средний_чек', title: 'Ср. чек', num: true, html: (x) => fmt.money(x.средний_чек) },
-      { key: 'блюд_на_чек', title: 'Блюд на чек', num: true, html: (x) => fmt.dec(x.блюд_на_чек, 1) },
+      { key: 'блюд_на_чек', title: 'Блюд на чек', num: true, m: false, html: (x) => fmt.dec(x.блюд_на_чек, 1) },
       { key: 'допродажи_доля_выручки_%', title: 'Допродажи', num: true, html: (x) => pct(x['допродажи_доля_выручки_%']) },
-      { key: 'допродажи_выручка', title: 'Допродажи, ₸', num: true, html: (x) => fmt.money(x.допродажи_выручка) },
-      { key: 'допродажи_шт_на_чек', title: 'Доп. на чек', num: true, html: (x) => fmt.dec(x.допродажи_шт_на_чек, 2) },
-      { key: 'скидки', title: 'Скидки', num: true, html: (x) => fmt.money(x.скидки) },
+      { key: 'допродажи_выручка', title: 'Допродажи, ₸', num: true, m: false, html: (x) => fmt.money(x.допродажи_выручка) },
+      { key: 'допродажи_шт_на_чек', title: 'Доп. на чек', num: true, m: false, html: (x) => fmt.dec(x.допродажи_шт_на_чек, 2) },
+      { key: 'скидки', title: 'Скидки', num: true, m: false, html: (x) => fmt.money(x.скидки) },
     ], rows, { sort: { key: 'выручка_со_скидкой', dir: 'desc' } });
   }, { lines: 6 });
 }
@@ -385,7 +409,7 @@ export async function shifts(root) {
       { key: 'сотрудник', title: 'Сотрудник', cls: 'name', html: (x) => `${esc(x.сотрудник)}<span class="sub">${esc(x.должность || '')}</span>` },
       { key: 'смен', title: 'Смен', num: true, html: (x) => n0(x.смен) },
       { key: 'часов', title: 'Часов', num: true, html: (x) => fmt.dec(x.часов, 1) },
-      { key: 'открытых_смен', title: 'Открыто', num: true, html: (x) => (x.открытых_смен ? `<span class="tag warn">${x.открытых_смен}</span>` : '0') },
+      { key: 'открытых_смен', title: 'Открыто', num: true, m: false, html: (x) => (x.открытых_смен ? `<span class="tag warn">${x.открытых_смен}</span>` : '0') },
       { key: 'начислено', title: 'Начислено', num: true, html: (x) => moneyHTML(x.начислено) },
     ], d.по_сотрудникам || [], { sort: { key: 'часов', dir: 'desc' } });
     if (d.примечание) el.insertAdjacentHTML('beforeend', `<p class="more-rows">${esc(d.примечание)}</p>`);
@@ -426,21 +450,26 @@ export async function cash(root) {
     const d = await data('cash_shifts', args());
     rid = d.result_id;
     const t = d.итого || {};
-    const diff = t.расхождение || 0;
+    // недостача и излишек — раздельно: в общей сумме −2 866 и +2 750 выглядели бы как «−116»
+    const ds = (d.смены || []).map((x) => x.расхождение || 0);
+    const short = ds.filter((v) => v <= -0.01).reduce((a, v) => a + v, 0), over = ds.filter((v) => v >= 0.01).reduce((a, v) => a + v, 0);
+    const nShort = ds.filter((v) => v <= -0.01).length, nOver = ds.filter((v) => v >= 0.01).length;
     $(root, '#k').innerHTML = `
-      <div class="kpi"><div class="kpi-label">Заказы со скидкой</div><div class="kpi-value">${moneyHTML(t.заказы_со_скидкой)}</div><div class="delta">${fmt.int(t.смен)} ${plural(t.смен || 0, 'смена', 'смены', 'смен')}</div></div>
+      <div class="kpi"><div class="kpi-label">Сумма заказов по кассе</div><div class="kpi-value">${moneyHTML(t.заказы_со_скидкой)}</div><div class="delta">${fmt.int(t.смен)} ${plural(t.смен || 0, 'смена', 'смены', 'смен')}</div></div>
       <div class="kpi"><div class="kpi-label">Наличные</div><div class="kpi-value">${moneyHTML(t.наличные)}</div></div>
-      <div class="kpi"><div class="kpi-label">Карты</div><div class="kpi-value">${moneyHTML(t.карты)}</div></div>
+      <div class="kpi"><div class="kpi-label">Безнал (карты, QR)</div><div class="kpi-value">${moneyHTML(t.карты)}</div></div>
       <div class="kpi"><div class="kpi-label">Изъятия</div><div class="kpi-value">${moneyHTML(t.изъятия)}</div></div>
-      <div class="kpi"><div class="kpi-label">Расхождение</div><div class="kpi-value ${Math.abs(diff) >= 0.01 ? 'neg' : ''}">${moneyHTML(diff)}</div></div>`;
+      <div class="kpi"><div class="kpi-label">Недостача</div><div class="kpi-value ${short ? 'neg' : ''}">${moneyHTML(short)}</div><div class="delta">${nShort ? `${nShort} ${plural(nShort, 'смена', 'смены', 'смен')}` : 'нет'}</div></div>
+      <div class="kpi"><div class="kpi-label">Излишек</div><div class="kpi-value">${moneyHTML(over)}</div><div class="delta">${nOver ? `${nOver} ${plural(nOver, 'смена', 'смены', 'смен')}` : 'нет'}</div></div>
+      <p class="kpi-note">Расхождение = наличные, пересчитанные при закрытии смены, минус ожидаемые по iiko. Недостача и излишек считаются отдельно: в сумме они гасили бы друг друга. Сумма по кассе может немного отличаться от выручки в «Продажах»: касса считает по сменам и способам оплаты, а не по проданным блюдам.</p>`;
     const st = { OPEN: '<span class="tag a">открыта</span>', UNACCEPTED: '<span class="tag warn">не принята</span>', ACCEPTED: '<span class="tag">принята</span>', CLOSED: '<span class="tag">закрыта</span>' };
     table(el, [
       { key: 'открыта', title: 'Смена', cls: 'name', html: (x) => `${esc(fmtDay(x.открыта))}<span class="sub">№${esc(x['смена_№'])} · касса ${esc(x['касса_№'])}${x.кассир ? ' · ' + esc(x.кассир) : ''}</span>` },
-      { key: 'статус', title: 'Статус', html: (x) => st[x.статус] || esc(x.статус) },
-      { key: 'заказы_со_скидкой', title: 'Заказы', num: true, html: (x) => moneyHTML(x.заказы_со_скидкой) },
-      { key: 'наличные', title: 'Наличные', num: true, html: (x) => moneyHTML(x.наличные) },
-      { key: 'карты', title: 'Карты', num: true, html: (x) => moneyHTML(x.карты) },
-      { key: 'расхождение', title: 'Расхождение', num: true, html: (x) => `<span class="${Math.abs(x.расхождение || 0) >= 0.01 ? 'neg' : 'dash'}">${fmt.money(x.расхождение)}</span>` },
+      { key: 'заказы_со_скидкой', title: 'Заказы', num: true, m: false, html: (x) => moneyHTML(x.заказы_со_скидкой) },
+      { key: 'статус', title: 'Статус', m: false, html: (x) => st[x.статус] || esc(x.статус) },
+      { key: 'расхождение', title: 'Расхождение', num: true, html: (x) => diffCell(x.расхождение) },
+      { key: 'наличные', title: 'Наличные', num: true, m: false, html: (x) => moneyHTML(x.наличные) },
+      { key: 'карты', title: 'Безнал', num: true, m: false, html: (x) => moneyHTML(x.карты) },
     ], d.смены || [], { sort: { key: 'открыта', dir: 'desc' }, empty: 'Смен за период нет' });
   }, { lines: 6 });
 }
@@ -459,7 +488,7 @@ export async function stock(root, q) {
     const all = d.остатки || [];
     const tbl = table(el, [
       { key: 'товар', title: 'Товар', cls: 'name', html: (x) => `${esc(x.товар)}<span class="sub">${esc(x.склад)}</span>` },
-      { key: 'остаток', title: 'Остаток', num: true, html: (x) => `<span class="${x.остаток < 0 ? 'neg' : ''}">${fmt.dec(x.остаток, 2)}</span>` },
+      { key: 'остаток', title: 'Остаток', num: true, html: (x) => `<span class="${x.остаток < 0 ? 'neg' : ''}">${fmt.dec(x.остаток, 2)}</span>${x.ед ? ` <span class="dash">${esc(x.ед)}</span>` : ''}` },
       { key: 'сумма', title: 'Сумма', num: true, html: (x) => `<span class="${x.сумма < 0 ? 'neg' : ''}">${fmt.money(x.сумма)}</span>` },
     ], [], { sort: { key: 'остаток', dir: 'asc' }, empty: 'Ничего не найдено' });
     const apply = () => {
@@ -486,7 +515,7 @@ export async function staff(root) {
       { key: 'должность', title: 'Должность' },
       { key: 'подразделения', title: 'Ресторан', html: (x) => esc([].concat(x.подразделения || []).join(', ')) },
     ], all, { sort: { key: 'name', dir: 'asc' } });
-    $(root, '#q').addEventListener('input', (e) => { const s = e.target.value.trim().toLowerCase(); tbl.set(all.filter((x) => `${x.name} ${x.должность}`.toLowerCase().includes(s))); });
+    $(root, '#q').addEventListener('input', (e) => { const s = e.target.value.trim().toLowerCase(); tbl.set(all.filter((x) => `${x.name} ${x.должность}`.toLowerCase().includes(s)), s && `Ничего не найдено по «${e.target.value.trim()}»`); });
   }, { lines: 8 });
 }
 
@@ -596,10 +625,10 @@ export async function reports(root, q) {
       try {
         // текст пишется по уже собранным цифрам отчёта — одним запросом, за секунды
         const res = await api('/api/report/text', { title, sections: secs });
-        const t = out.querySelector('#ai-text'); t.classList.remove('error'); t.textContent = res.text;
+        const t = out.querySelector('#ai-text'); t.classList.remove('error'); box.classList.remove('no-print'); t.textContent = res.text;
         out.querySelector('#ai-copy').hidden = false;
       } catch (er) {
-        const t = out.querySelector('#ai-text'); t.classList.add('error'); out.querySelector('#ai-copy').hidden = true;
+        const t = out.querySelector('#ai-text'); t.classList.add('error'); box.classList.add('no-print'); out.querySelector('#ai-copy').hidden = true;
         t.textContent = `Не получилось написать текст: ${er.message} Таблицы, Excel и PDF работают и без этого.`;
       } finally { b.disabled = false; b.innerHTML = was; }
     });

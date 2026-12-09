@@ -126,10 +126,15 @@ async def test_other_restaurant_is_not_stored_and_not_answered_from_db(env):
 
 async def test_nightly_resync_is_incremental(env):
     demo, _, local, sync = env
+    from iikobot.store import TABLES
+    # окно перезагрузки (по умолчанию 45 дней) — не больше трёх месяцев на таблицу, старые не трогаются
     before = len(demo.olap_bodies)
     await sync.run_once()
-    # повторно загружаются только последние неокончательные дни — по одному запросу на таблицу
-    from iikobot.store import TABLES
+    assert len(TABLES) <= len(demo.olap_bodies) - before <= 3 * len(TABLES)
+    # с коротким окном — только последний неокончательный кусок, по одному запросу на таблицу
+    sync.refresh = 2
+    before = len(demo.olap_bodies)
+    await sync.run_once()
     assert len(demo.olap_bodies) - before == len(TABLES)
     st = local.local.status()
     assert st["orders"]["дней"] >= 99 and st["items"]["строк"] > 0

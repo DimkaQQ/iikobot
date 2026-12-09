@@ -647,7 +647,7 @@ class WebApp:
         legacy = [{"id": uid, "name": f"id {uid}", "role": self.svc.role(uid),
                    "role_title": "Директор" if self.svc.role(uid) == "director" else "Все рестораны (из .env)",
                    "restaurants": [], "legacy": True}
-                  for uid in sorted(self.s.telegram_allowed_users) if uid not in listed]
+                  for uid in sorted(self.s.telegram_allowed_users) if uid not in listed and not acc.is_blocked(uid)]
         return {"members": [m.out() for m in acc.list()] + legacy, "invites": acc.pending_invites(),
                 "departments": self.svc.all_departments(), "roles": ROLES,
                 "bot": getattr(self.bot, "username", "") or ""}
@@ -721,10 +721,12 @@ class WebApp:
             "dimensions": DIMENSIONS,
             "metrics": {k: {"title": v[0], "kind": v[1]} for k, v in METRICS.items()},
             "filters": {k: v[0] for k, v in FILTERS.items()},
-            "values": {"dish_groups": names.get("группы", []), "waiters": names.get("сотрудники", []),
-                       "dishes": names.get("блюда", [])},
+            # по алфавиту, а не по выручке: порядок не должен выдавать чужие показатели
+            "values": {"dish_groups": sorted(names.get("группы", []), key=str.casefold),
+                       "waiters": sorted(names.get("сотрудники", []), key=str.casefold),
+                       "dishes": sorted(names.get("блюда", []), key=str.casefold)},
             "periods": PERIODS, "parts": PARTS, "when": WHEN,
-            "admin": self._admin(u), "tz": self.svc.tz.key,
+            "admin": self._book_admin(u), "tz": self.svc.tz.key,
             "can_mail": bool(self.bot) and not u.demo_login,
         })
 
@@ -753,10 +755,14 @@ class WebApp:
         if not isinstance(spec, dict):
             raise web.HTTPBadRequest(text="Нужен шаблон")
         d1 = d2 = None
-        if body.get("date_from") and body.get("date_to"):
-            d1, d2 = date.fromisoformat(str(body["date_from"])), date.fromisoformat(str(body["date_to"]))
+        if body.get("date_from") or body.get("date_to"):
+            try:
+                d1 = date.fromisoformat(str(body.get("date_from") or body.get("date_to")))
+                d2 = date.fromisoformat(str(body.get("date_to") or body.get("date_from")))
+            except ValueError:
+                raise web.HTTPBadRequest(text="Дата — в формате ГГГГ-ММ-ДД")
         elif body.get("period") in PERIODS:
-            d1, d2 = period_dates(body["period"], date.today())
+            d1, d2 = period_dates(body["period"], datetime.now(self.svc.tz).date())
         deps = [str(d) for d in body.get("departments") or []] or None
         res, ans = await self.svc.template_answer(spec, d1, d2, deps, store=self.state(u).store, excel=False)
         return web.json_response(res, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))

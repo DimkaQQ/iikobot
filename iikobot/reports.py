@@ -23,7 +23,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .quick import MONTHS, WD_SHORT, compare_range, money, num, pct, period_name, resolve_name
+from .access import restricted_departments
+from .quick import MONTHS, WD_SHORT, plural, compare_range, money, num, pct, period_name, resolve_name
 from .tools import (CHECKS, COST, DISCOUNT, GROSS, GROUPINGS, GUESTS, ORDER_LEVEL, QTY, REVENUE, ToolContext,
                     ToolInputError, ToolRun, _available, _dept_filter, resolve_departments)
 
@@ -343,7 +344,9 @@ async def run_pivot(ctx: ToolContext, spec: dict[str, Any], d1: date, d2: date,
     if missing:
         notes.append(f"На этом сервере iiko нет полей: {', '.join(missing)}.")
     if hidden:
-        notes.append(f"Показаны первые {top} строк в каждой группе, ещё {hidden} скрыто (настройка «Топ»).")
+        where = " в каждой группе" if len(spec.get("rows") or []) > 1 else ""
+        notes.append(f"Показаны первые {plural(top, 'строка', 'строки', 'строк')}{where}, "
+                     f"ещё {hidden} скрыто (настройка «Топ»).")
     result = {
         "source": "iiko OLAP: продажи (SALES), конструктор: " + " × ".join(fields),
         "отчёт": spec["name"],
@@ -477,6 +480,13 @@ def default_period(when: str) -> str:
     return {"weekly": "prev_week", "monthly": "prev_month"}.get(when, "yesterday")
 
 
+def _deps_ok(t: dict) -> bool:
+    """Шаблон не завязан на рестораны, недоступные тому, кто спрашивает."""
+    mine = restricted_departments()
+    deps = ((t.get("spec") or t).get("filters") or {}).get("departments") or []
+    return mine is None or all(d in mine for d in deps)
+
+
 def clean_subscription(sub: dict[str, Any], templates: dict[str, dict]) -> dict[str, Any]:
     when = sub.get("when") or "daily"
     if when not in WHEN:
@@ -602,8 +612,10 @@ class ReportBook:
         return out
 
     def templates(self, user: int) -> list[dict]:
-        """Что видит пользователь: общие (встроенные и открытые администратором) и свои."""
-        return [deepcopy(t) for t in self.all_templates().values() if t.get("shared") or t.get("owner") == user]
+        """Что видит пользователь: общие (встроенные и открытые администратором) и свои.
+        Управляющему не показываются шаблоны с чужими ресторанами."""
+        return [deepcopy(t) for t in self.all_templates().values()
+                if (t.get("shared") or t.get("owner") == user) and _deps_ok(t)]
 
     def template(self, tid: str, user: int | None = None) -> dict:
         t = self.all_templates().get(tid)
@@ -651,8 +663,9 @@ class ReportBook:
         return [t["name"] for t in self.all_templates().values()]
 
     def find_template(self, name: str, user: int | None = None) -> dict | None:
-        """По названию: сначала свои, потом общие, потом чужие."""
-        ts = list(self.all_templates().values())
+        """По названию: сначала свои, потом общие (чужие личные — только без пользователя)."""
+        ts = [t for t in self.all_templates().values()
+              if (user is None or t.get("shared") or t.get("owner") == user) and _deps_ok(t)]
         ts.sort(key=lambda t: (t.get("owner") != user, not t.get("shared")))
         names = list(dict.fromkeys(t["name"] for t in ts))
         best, _ = resolve_name(name, names)
@@ -675,6 +688,15 @@ class ReportBook:
         old = self.subscription(sid, user) if sid else {}
         merged = {**old, **{k: v for k, v in sub.items() if k not in ("id", "owner", "chat", "last")}}
         clean = clean_subscription(merged, self.all_templates())
+        mine = restricted_departments()
+        if mine is not None:
+            bad = [d for d in clean.get("departments") or [] if d not in mine]
+            if bad:
+                raise ToolInputError(f"Нет доступа к ресторанам: {', '.join(bad)}")
+            for p in clean.get("parts") or []:
+                t = self.all_templates().get(p[4:]) if str(p).startswith("tpl:") else None
+                if t is not None and not _deps_ok(t):
+                    raise ToolInputError(f"Шаблон «{t['name']}» — по ресторану, к которому нет доступа")
         s = {**old, **clean}
         if not sid:
             s.update(id="s_" + secrets.token_hex(4), owner=user, chat=chat if chat is not None else user,

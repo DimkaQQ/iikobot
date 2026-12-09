@@ -191,6 +191,16 @@ def _sum_rows(rows: list[dict[str, Any]], fields: list[str]) -> dict[str, float]
     return {f: sum(_num(r.get(f)) for r in rows) for f in fields}
 
 
+def _total(rows: list[dict[str, Any]], fields: list[str], order_level: bool) -> dict[str, Any]:
+    """Итог по строкам. В разрезе по блюдам/группам/оплатам чек попадает в несколько строк —
+    сумма «чеков» была бы завышена, поэтому чеки и средний чек в такой итог не входят."""
+    m = _metrics(_sum_rows(rows, fields), order_level)
+    if not order_level:
+        m.pop("чеков", None)
+        m.pop("средний_чек", None)
+    return m
+
+
 # ---------------------------------------------------------------- tools
 async def get_org_structure(ctx: ToolContext, args: dict) -> dict:
     deps = await ctx.iiko.departments()
@@ -317,14 +327,13 @@ async def sales_breakdown(ctx: ToolContext, args: dict) -> dict:
         "подразделения": depts or "все",
         "всего_строк": len(items),
         "показано_строк": min(limit, len(items)),
-        "итого_по_всем_строкам": _metrics(_sum_rows(rows, aggs), order_level),
+        "итого_по_всем_строкам": _total(rows, aggs, order_level),
         "строки": items[:limit],
         FULL_KEY: {"строки": items},
     }
     if p1:
-        prev_tot = _sum_rows(list(prev_rows.values()), aggs)
         result["сравнение_с"] = f"{p1} — {p2}"
-        result["итого_прошлый_период"] = _metrics(prev_tot, order_level)
+        result["итого_прошлый_период"] = _total(list(prev_rows.values()), aggs, order_level)
     if not order_level:
         result["примечание_чеки"] = "«Чеков» в строке — число чеков, где была эта позиция"
     if missing:
@@ -602,6 +611,9 @@ async def store_balances(ctx: ToolContext, args: dict) -> dict:
         raise ToolInputError("at: формат ГГГГ-ММ-ДДTЧЧ:ММ:СС")
     bal, prods, stores = await ctx.iiko.store_balances(ts), await ctx.iiko.products(), await ctx.iiko.stores()
     pname = {p.get("id"): p.get("name") for p in prods}
+    # в настоящем iiko mainUnit — id единицы измерения; показываем только читаемое название
+    punit = {p.get("id"): u for p in prods
+             if (u := str(p.get("mainUnit") or "")) and not re.fullmatch(r"[0-9a-fA-F-]{32,36}", u)}
     sname = {s.get("id"): s.get("name") for s in stores}
     # Склады чужих ресторанов не показываем: склад в iiko привязан к подразделению (parentId)
     allowed_stores: set | None = None
@@ -620,7 +632,7 @@ async def store_balances(ctx: ToolContext, args: dict) -> dict:
         if st_q and st_q not in str(store).lower():
             continue
         out.append({"склад": store, "товар": prod, "остаток": _r(_num(b.get("amount"))),
-                    "сумма": _r(_num(b.get("sum")))})
+                    "ед": punit.get(b.get("product"), ""), "сумма": _r(_num(b.get("sum")))})
     if args.get("only_negative"):
         out = [x for x in out if x["остаток"] < 0]
     out.sort(key=lambda x: (str(x["склад"]), str(x["товар"])))
@@ -779,14 +791,19 @@ async def employee_attendance(ctx: ToolContext, args: dict) -> dict:
             if q and q not in str(name).lower():
                 continue
             start, end = _dt(a.get("dateFrom")), _dt(a.get("dateTo"))
-            hours = _r((end - start).total_seconds() / 3600) if start and end else None
+            if start and not end:  # смена идёт: часы — по текущий момент (забытую незакрытой не считаем)
+                now = datetime.now(start.tzinfo) if start.tzinfo else datetime.now()
+                gone = (now - start).total_seconds() / 3600
+                hours = _r(gone) if 0 <= gone <= 24 else None
+            else:
+                hours = _r((end - start).total_seconds() / 3600) if start and end else None
             pay = a.get("paymentDetails") or {}
             paid = _num(pay.get("regularPayedMinutes")) + _num(pay.get("overtimePayedMinutes")) if pay else 0
             money = (_num(pay.get("regularPaymentSum")) + _num(pay.get("overtimePayedSum"))
                      + _num(pay.get("otherPaymentsSum"))) if pay else 0
             rows.append({"сотрудник": name, "должность": roles.get(a.get("roleId"), a.get("roleId")),
                          "подразделение": a.get("departmentName") or dep.get("name"),
-                         "начало": a.get("dateFrom"), "конец": a.get("dateTo") or "на смене (не закрыта)",
+                         "начало": a.get("dateFrom"), "конец": a.get("dateTo") or (f"на смене с {start:%H:%M}" if start else "на смене (не закрыта)"),
                          "часов": hours, "тип": a.get("attendanceType"),
                          "оплачено_часов": _r(paid / 60) if pay else None,
                          "начислено": _r(money) if pay else None})
@@ -844,9 +861,13 @@ async def cash_shifts(ctx: ToolContext, args: dict) -> dict:
         "source": "iiko: v2/cashshifts/list (кассовые смены)",
         "период": f"{d1} — {d2}",
         "подразделения": [d.get("name") for d in deps],
-        "итого": {"смен": len(rows), **tot},
-        "смены_с_расхождением": [r for r in rows if r["расхождение"]][:30],
+        # недостача и излишек отдельно: в общей сумме они гасят друг друга
+        "итого": {"смен": len(rows), **tot,
+                  "недостача": _r(sum(r["расхождение"] for r in rows if r["расхождение"] < 0)),
+                  "излишек": _r(sum(r["расхождение"] for r in rows if r["расхождение"] > 0)),
+                  "смен_с_расхождением": sum(1 for r in rows if r["расхождение"])},
         "смены": rows[:60],
+        "смены_с_расхождением": [r for r in rows if r["расхождение"]][:30],
         FULL_KEY: {"смены": rows},
     }
 

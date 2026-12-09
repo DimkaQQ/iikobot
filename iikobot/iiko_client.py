@@ -163,7 +163,12 @@ class IikoClient:
                 r = await self._http.request(method, path, params=q + [("key", token)], json=json,
                                              content=content, headers=headers)
             if r.status_code in (401, 403) and attempt == 0:
-                self._token = None  # токен протух — авторизуемся заново
+                if self._token == token:   # протух именно этот токен (другой запрос мог уже перелогиниться)
+                    self._token = None
+                    try:                   # освобождаем лицензию, если iiko ещё считает его живым
+                        await self._http.get("/logout", params={"key": token})
+                    except httpx.HTTPError:
+                        pass
                 continue
             if r.status_code >= 400:
                 raise IikoError(f"iiko вернул HTTP {r.status_code} на {path}: {r.text[:500]}")

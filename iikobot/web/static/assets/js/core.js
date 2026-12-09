@@ -81,8 +81,8 @@ const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 export const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 export const PRESETS = [
-  ['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7d', '7 дней'], ['week', 'Неделя'],
-  ['month', 'Месяц'], ['prevmonth', 'Пр. месяц'], ['custom', 'Период'],
+  ['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7d', '7 дней'], ['week', 'Прошлая неделя'],
+  ['month', 'Этот месяц'], ['prevmonth', 'Прошлый месяц'], ['custom', 'Период'],
 ];
 export function today() { return state.me?.today ? parseISO(state.me.today) : new Date(new Date().toDateString()); }
 export function range(p = state.period) {
@@ -151,7 +151,7 @@ export function moneyHTML(v) { return v == null ? '<span class="dash">—</span>
 // изменение: знак всегда, цвет — хорошо/плохо (а не вверх/вниз)
 export function deltaHTML(pct, goodWhenUp = true, base = '', unit = '%') {
   if (pct == null || !Number.isFinite(pct)) return `<div class="delta"><span class="flat">—</span>${base ? ` ${esc(base)}` : ''}</div>`;
-  const r = Math.round(pct * 10) / 10;
+  const r = Math.sign(pct) * Math.round(Math.abs(pct) * 10) / 10;   // одинаково для + и −: −5,75 → −5,8
   const cls = r === 0 ? 'flat' : (r > 0) === goodWhenUp ? 'good' : 'bad';
   const sign = r > 0 ? '+' : r < 0 ? MINUS : '';
   return `<div class="delta"><span class="${cls}">${sign}${fmt.dec(Math.abs(r), 1)}${unit}</span>${base ? ` ${esc(base)}` : ''}</div>`;

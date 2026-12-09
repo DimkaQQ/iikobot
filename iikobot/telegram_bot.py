@@ -24,7 +24,7 @@ from .inbox import Inbox
 from .limits import RateLimit
 from .reports import (PARTS, PERIODS, WD_SHORT, WHEN, describe_schedule, describe_spec,
                       next_run, parse_time, period_dates, when_text)
-from .services import Services
+from .services import Services, friendly_error
 from .speech import SpeechError
 
 log = logging.getLogger("iikobot")
@@ -144,7 +144,13 @@ class IikoBot:
             t = asyncio.create_task(typing())
             try:
                 if job:
-                    ans = await job()
+                    try:
+                        ans = await job()
+                    except (ValueError, PermissionError) as e:     # нет доступа, неверный период
+                        ans = Answer(f"Не получилось собрать отчёт: {e}", [])
+                    except Exception as e:                         # iiko недоступен и т. п.
+                        log.exception("готовый отчёт не собран")
+                        ans = Answer(f"Не получилось собрать отчёт. {friendly_error(e)}", [])
                 elif preset:
                     ans = await self.svc.preset(chat_id, preset)
                 elif report:

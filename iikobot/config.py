@@ -49,6 +49,8 @@ class OrgConfig:
         lines = [f"Пользователь: {self.role}. Валюта: {self.currency}."]
         if self.restaurant:
             lines.append(f"Его ресторан (подразделение в iiko): «{self.restaurant}». По умолчанию отвечай по нему.")
+        elif self.chain_departments or self.allowed_departments:
+            lines.append("Ресторан в вопросе не назван — по умолчанию отвечай по всем доступным подразделениям вместе.")
         if self.chain_departments:
             lines.append(
                 f"Ресторан входит в сеть «{self.chain_name}» из подразделений: "

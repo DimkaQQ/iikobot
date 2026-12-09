@@ -266,6 +266,9 @@ class HistorySync:
         self.departments = sorted(set(departments or [])) or None
         self.days = int(os.getenv("HISTORY_DAYS", "400") or 400)
         self.pause = float(os.getenv("HISTORY_PAUSE_SECONDS", "1") or 0)
+        # последние N дней перезагружаются каждую ночь: накладные и исправления задним числом
+        # меняют себестоимость и заказы в iiko — база должна это подхватить
+        self.refresh = max(FINAL_AFTER_DAYS, int(os.getenv("HISTORY_REFRESH_DAYS", "45") or 45))
         self.running = False
 
     async def sync_range(self, table: str, d1: date, d2: date) -> int:
@@ -293,7 +296,7 @@ class HistorySync:
         for table in TABLES:
             chunks = list(reversed(month_chunks(start, end)))
             for a, b in chunks:
-                if self.store.final_until(table, a, b, today) == min(b, today - timedelta(days=FINAL_AFTER_DAYS)) \
+                if b < today - timedelta(days=self.refresh) and self.store.final_until(table, a, b, today) == min(b, today - timedelta(days=FINAL_AFTER_DAYS)) \
                         and b <= today - timedelta(days=FINAL_AFTER_DAYS):
                     continue   # весь кусок уже окончательный
                 try:

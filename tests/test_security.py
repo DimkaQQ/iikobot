@@ -200,3 +200,70 @@ def test_calculator_and_path_params_cannot_be_abused():
     for bad in ("x?key=1", "a%2Fb", "..", "a#b", "a/b", "a b"):
         with pytest.raises(ValueError):
             build_path(e, {"id": bad})
+
+
+async def test_removed_person_loses_access_even_if_in_env(monkeypatch):
+    """Убрали в «Доступе» человека, который есть и в TELEGRAM_ALLOWED_USERS: доступа нет, а не «вся сеть»."""
+    from iikobot.config import Settings
+    from iikobot.services import Services
+    monkeypatch.setenv("ADMIN_USERS", "")
+    svc = Services(Settings("", "", "", True, "claude-opus-5-5", "", {111, 555}, ORG, demo=True))
+    try:
+        svc.access.save(111, "Дир", "director", [], [])
+        svc.access.save(555, "Олег", "manager", ["Ресторан Б"], ["Ресторан А", "Ресторан Б"])
+        svc.access.remove(555)
+        assert not svc.allowed(555) and not svc.is_admin(555)
+        # новое приглашение возвращает доступ
+        code = svc.access.invite("manager", ["Ресторан Б"], "Олег", 111, ["Ресторан А", "Ресторан Б"])
+        svc.access.accept(code, 555, "Олег")
+        assert svc.allowed(555) and svc.org_for(555).allowed_departments == ["Ресторан Б"]
+    finally:
+        await svc.close()
+
+
+async def test_assistant_prompt_follows_role(monkeypatch):
+    from iikobot.config import Settings
+    from iikobot.services import Services
+    svc = Services(Settings("", "", "", True, "claude-opus-5-5", "", {1}, ORG, demo=True))
+    try:
+        svc.access.save(42, "Олег", "manager", ["Ресторан Б"], ["Ресторан А", "Ресторан Б"])
+        svc.act_as(42)
+        assert "«Ресторан Б»" in svc.assistant.system and "«Ресторан А»" not in svc.assistant.system
+        svc.act_as(1)
+        assert "по всем доступным подразделениям" in svc.assistant.system
+    finally:
+        await svc.close()
+
+
+async def test_breakdown_total_has_no_summed_checks():
+    """В разрезе по блюдам чек попадает в несколько строк — сумма «чеков» была бы завышена."""
+    from iikobot.config import Settings, make_iiko_client
+    iiko = make_iiko_client(Settings("", "", "", True, "m", "", set(), ORG, demo=True))
+    try:
+        ctx = ToolContext(iiko=iiko, org=ORG, store=ResultStore())
+        d = await call_tool(ctx, "sales_breakdown", {"group_by": "dish_group", "date_from": "2026-12-01",
+                                                      "date_to": "2026-12-07"})
+        assert "чеков" not in d["итого_по_всем_строкам"] and d["итого_по_всем_строкам"]["выручка_со_скидкой"] > 0
+        cash = await call_tool(ctx, "cash_shifts", {"date_from": "2026-11-01", "date_to": "2026-12-07"})
+        t = cash["итого"]
+        assert round(t["недостача"] + t["излишек"], 2) == round(t["расхождение"], 2) and t["недостача"] <= 0
+    finally:
+        await iiko.close()
+
+
+def test_manager_does_not_see_templates_of_other_restaurant(tmp_path):
+    from iikobot.access import use_org
+    from iikobot.reports import ReportBook
+    book = ReportBook(tmp_path / "r.json")
+    t = book.save_template(1, True, {"name": "А по группам", "rows": ["dish_group"], "metrics": ["revenue"],
+                                     "filters": {"departments": ["Ресторан А"]}, "shared": True})
+    try:
+        use_org(org_for(ORG, "manager", ["Ресторан Б"]))
+        assert all(x["id"] != t["id"] for x in book.templates(42))
+        assert (book.find_template("А по группам", 42) or {}).get("id") != t["id"]
+        with pytest.raises(ToolInputError):
+            book.save_subscription(42, {"departments": ["Ресторан А"]})
+        use_org(org_for(ORG, "director"))
+        assert any(x["id"] == t["id"] for x in book.templates(42))
+    finally:
+        use_org(None)

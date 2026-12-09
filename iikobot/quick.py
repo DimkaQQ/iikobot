@@ -625,6 +625,8 @@ class QuickAnswers:
         self.names: dict[str, list[str]] = {}
         self._names_at = 0.0
         self.book: Any = None            # reports.ReportBook — шаблоны конструктора (ставит Services)
+        # дневной бюджет на ИИ исчерпан → без переспроса у дорогой модели и без комментариев (ставит Services)
+        self.over_budget: Any = lambda: False
 
     # ---------- настоящие названия: блюда, группы, сотрудники (для понимания голосовых и опечаток)
     async def vocabulary(self, force: bool = False) -> dict[str, list[str]]:
@@ -691,7 +693,7 @@ class QuickAnswers:
                   {"type": "text", "text": self._names_block(), "cache_control": {"type": "ephemeral"}},
                   {"type": "text", "text": context}]
         result, problem, cost = await self._ask_router(self.model, system, q, today)
-        if problem and self.escalate_model and self.escalate_model != self.model:
+        if problem and self.escalate_model and self.escalate_model != self.model and not self.over_budget():
             log.info("маршрутизатор %s: %s — переспрашиваю %s", self.model, problem, self.escalate_model)
             try:
                 result2, problem2, cost2 = await self._ask_router(self.escalate_model, system, q, today)
@@ -835,7 +837,7 @@ class QuickAnswers:
                 all_facts[title] = facts
         cost = 0.0
         text = "\n\n— — —\n\n".join(parts)
-        if comment and self.comments and all_facts:
+        if comment and self.comments and all_facts and not self.over_budget():
             facts = next(iter(all_facts.values())) if len(all_facts) == 1 else all_facts
             c, cost = await self._comment(" / ".join(all_facts), facts, shown=text)
             if c:
@@ -986,11 +988,13 @@ class QuickAnswers:
         cur, out, facts = self._cur(), [], {}
         try:
             cash = await call_tool(ctx, "cash_shifts", self._args(r))
-            bad = cash.get("смены_с_расхождением") or []
-            if bad:
-                s = sum(x.get("расхождение") or 0 for x in bad)
-                out.append(f"• Расхождения в кассе: {plural(len(bad), 'смена', 'смены', 'смен')}, итого {'+' if s > 0 else ''}{money(s, cur)}")
-                facts["расхождения_смен"], facts["расхождения_сумма"] = len(bad), round(s, 2)
+            ct = cash.get("итого") or {}
+            nbad = ct.get("смен_с_расхождением") or len(cash.get("смены_с_расхождением") or [])
+            if nbad:
+                short, over = ct.get("недостача") or 0, ct.get("излишек") or 0
+                parts = ([f"недостача {money(abs(short), cur)}"] if short else []) + ([f"излишек +{money(over, cur)}"] if over else [])
+                out.append(f"• Расхождения в кассе: {plural(nbad, 'смена', 'смены', 'смен')}, {', '.join(parts)}")
+                facts["расхождения_смен"], facts["недостача"], facts["излишек"] = nbad, round(abs(short), 2), round(over, 2)
             unacc = [x for x in cash.get("смены") or [] if x.get("статус") == "UNACCEPTED"]
             if unacc:
                 out.append(f"• Не приняты кассовые смены: {len(unacc)}")
@@ -1099,7 +1103,9 @@ class QuickAnswers:
         d = await call_tool(ctx, "cash_shifts", self._args(r))
         t, cur = d.get("итого") or {}, self._cur()
         lines = [f"Смен: {num(t.get('смен'))}", f"Наличные: {money(t.get('наличные'), cur)}",
-                 f"Карты: {money(t.get('карты'), cur)}", f"Расхождение итого: {money(t.get('расхождение'), cur)}"]
+                 f"Карты: {money(t.get('карты'), cur)}",
+                 f"Недостача: {money(abs(t.get('недостача') or 0), cur)} · излишек: +{money(t.get('излишек') or 0, cur)}"
+                 + (f" ({plural(t.get('смен_с_расхождением'), 'смена', 'смены', 'смен')} с расхождением)" if t.get('смен_с_расхождением') else "")]
         bad = d.get("смены_с_расхождением") or []
         if bad:
             lines.append("\nСмены с расхождением:")

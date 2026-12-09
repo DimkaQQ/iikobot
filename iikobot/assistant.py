@@ -154,7 +154,11 @@ class Assistant:
         if self.effort not in EFFORTS:
             self.effort = "high"
         self.client = client or anthropic.AsyncAnthropic()
-        self.system = SYSTEM_PROMPT.format(org=org.describe())
+
+    @property
+    def system(self) -> str:
+        """Инструкция — под того, кто спрашивает: директору вся сеть, управляющему его рестораны."""
+        return SYSTEM_PROMPT.format(org=self.org.describe())
 
     async def ask(self, conv: Conversation, question: str, today: date | None = None) -> Answer:
         if conv.turns >= MAX_HISTORY_TURNS:

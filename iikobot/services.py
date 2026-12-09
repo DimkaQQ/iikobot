@@ -63,9 +63,9 @@ def friendly_error(e: BaseException) -> str:
     """Ошибку — человеческими словами; подробности остаются в логе сервера."""
     name, text = type(e).__name__, str(e)
     if name == "AuthenticationError" or "invalid x-api-key" in text:
-        return "Ключ Claude не принят. Администратору: проверьте ANTHROPIC_API_KEY в .env и перезапустите бота."
+        return "Ассистент сейчас не подключён (ключ Claude не принят). Сообщите администратору — подробности в журнале сервера."
     if name == "PermissionDeniedError":
-        return "У ключа Claude нет доступа к этой модели. Администратору: проверьте CLAUDE_MODEL в .env."
+        return "Ассистент сейчас не подключён (нет доступа к модели). Сообщите администратору — подробности в журнале сервера."
     if name == "RateLimitError":
         return "Claude сейчас ограничил число запросов. Попробуйте через минуту."
     if name in ("OverloadedError", "InternalServerError") or "overloaded" in text.lower():
@@ -73,8 +73,8 @@ def friendly_error(e: BaseException) -> str:
     if name in ("APIConnectionError", "APITimeoutError") or "timeout" in name.lower():
         return "Нет связи с Claude. Попробуйте ещё раз чуть позже."
     if name == "BadRequestError" and "credit" in text.lower():
-        return "На счёте Claude закончились деньги. Администратору: пополните баланс в консоли Anthropic."
-    return "Что-то пошло не так. Попробуйте переформулировать или спросить позже — ошибка записана в лог."
+        return "Ассистент временно недоступен: закончился баланс Claude. Сообщите администратору."
+    return "Ассистент временно недоступен. Попробуйте позже; если повторится — сообщите директору (ошибка записана в лог)."
 
 
 LIMIT_TEXT = ("На сегодня лимит сложных вопросов исчерпан. Готовые отчёты работают без ограничений: "
@@ -116,6 +116,7 @@ class Services:
         self.stt = Transcriber()
         self.quick = QuickAnswers(self.assistant.client, self.iiko, s.org)
         self.usage = UsageLog()
+        self.quick.over_budget = self.usage.over_budget
         self.feedback = FeedbackLog()
         # одинаковые запросы к iiko в течение минуты берутся из памяти (0 — выключить)
         self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
@@ -139,7 +140,8 @@ class Services:
         """Директора: из списка доступа, а также ADMIN_USERS (пусто — все из TELEGRAM_ALLOWED_USERS, кого нет в списке)."""
         ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
         env = ids or set(self.s.telegram_allowed_users)
-        return {u for u in env if self.access.get(u) is None} | set(self.access.directors())
+        return ({u for u in env if self.access.get(u) is None and not self.access.is_blocked(u)}
+                | set(self.access.directors()))
 
     def is_admin(self, user: int) -> bool:
         return user in self.admins()
@@ -151,7 +153,9 @@ class Services:
         return active_org(self.s.org)
 
     def allowed(self, user: int | None) -> bool:
-        return user is not None and (user in self.s.telegram_allowed_users or self.access.get(user) is not None)
+        if user is None or self.access.is_blocked(user):
+            return False
+        return user in self.s.telegram_allowed_users or self.access.get(user) is not None
 
     def all_departments(self) -> list[str]:
         org = self.s.org
@@ -245,8 +249,19 @@ class Services:
                  for n, v in st.items()]
         return "База истории (прошлые дни отвечаются из неё, без запросов в iiko):\n" + "\n".join(lines)
 
+    MAX_CONVERSATIONS = 300     # разговоры держат всю переписку с Claude — старые вытесняются
+
     def conversation(self, key: Any) -> Conversation:
-        return self.conversations.setdefault(key, Conversation())
+        conv = self.conversations.pop(key, None) or Conversation()
+        self.conversations[key] = conv                       # в конец: недавно использованный
+        while len(self.conversations) > self.MAX_CONVERSATIONS:
+            old = next(iter(self.conversations))
+            lk = self.locks.get(old)
+            if lk is not None and lk.locked():
+                break                                         # этот разговор сейчас в работе
+            self.conversations.pop(old, None)
+            self.locks.pop(old, None)
+        return conv
 
     def lock(self, key: Any) -> asyncio.Lock:
         return self.locks.setdefault(key, asyncio.Lock())

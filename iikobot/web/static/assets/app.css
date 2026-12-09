@@ -430,7 +430,7 @@ body:has(.composer) .toast { bottom: calc(var(--tabbar-h) + var(--safe-b) + var(
     --ink-2: #3b4248 !important; --muted: #5d656c !important; --rule: #d9dde0 !important; color-scheme: light;
   }
   body { background: #fff !important; color: #15191c !important; }
-  .sidebar, .tabbar, .topbar, .report-actions, .composer, .no-print, .period, .tabs, .page-head:not(#out .page-head) { display: none !important; }
+  .sidebar, .tabbar, .topbar, .report-actions, .composer, .no-print, .toast, #toast, .period, .tabs, .page-head:not(#out .page-head) { display: none !important; }
   .main { padding: 0; }
   .panel { border: 0; padding: 0 0 12px; break-inside: avoid; }
   .table-wrap { overflow: visible; }
@@ -568,3 +568,16 @@ html.sheet-open, html.sheet-open body { overflow: hidden; }
   table { font-size: 11px; }
   th, td { padding-top: 5px; padding-bottom: 5px; }
 }
+
+/* проверка агентом: телефон — главное в таблице, второстепенное скрыто; закреплённая колонка с тенью */
+.kpi-note { grid-column: 1 / -1; margin: 0; padding: 10px 14px; font-size: 12px; line-height: 1.45; color: var(--muted); border-top: 1px solid var(--rule); }
+.warn-text { color: var(--warning); }
+@media (max-width: 719px) {
+  .m-hide { display: none; }
+  .table-wrap td:first-child, .table-wrap th:first-child { box-shadow: 6px 0 6px -6px rgb(0 0 0 / 0.35); }
+  /* ряды вкладок и разрезов листаются вбок — край затухает, как у периода */
+  .tabs, .seg:not(.period .seg) { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+}
+/* «Требует внимания»: нажимается вся строка, а не мелкая ссылка справа */
+.alerts li { position: relative; }
+.alerts li .go::after { content: ""; position: absolute; inset: 0; }
