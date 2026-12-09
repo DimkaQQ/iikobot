@@ -171,6 +171,22 @@ class Services:
             return org_for(self.s.org, m.role, m.restaurants)
         return org_for(self.s.org, "director") if user in self.admins() else self.s.org
 
+    def security(self, event: str) -> None:
+        """Журнал безопасности logs/security.log: входы, отказы, превышения лимитов, изменения доступа."""
+        sec = logging.getLogger("iikobot.security")
+        if not sec.handlers:
+            from logging.handlers import RotatingFileHandler
+            try:
+                path = Path(os.getenv("SECURITY_LOG", "logs/security.log"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                h = RotatingFileHandler(path, maxBytes=2_000_000, backupCount=5, encoding="utf-8")
+                h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+                sec.addHandler(h)
+            except OSError as e:
+                log.warning("журнал безопасности не открыть: %s", e)
+            sec.setLevel(logging.INFO)
+        sec.info(event)
+
     def can_write(self, user: int) -> bool:
         """Подтверждать изменения в iiko: только тот, кому это разрешено, и не управляющий (у него — один ресторан)."""
         return (self.allowed(user) and self.role(user) != "manager"

@@ -40,7 +40,12 @@ export async function api(path, body, { method } = {}) {
 
 export function setToken(t) { state.token = t; localStorage.setItem('iikobot.token', t); }
 export function logout(reload = true) {
-  state.token = ''; localStorage.removeItem('iikobot.token'); localStorage.removeItem('iikobot.boot'); dataCache.clear();
+  // нажали «Выйти» — сервер отзывает сессию: скопированный токен тоже перестаёт работать
+  if (reload && state.token) fetch('/api/auth/logout', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + state.token } }).catch(() => {});
+  state.token = ''; dataCache.clear();
+  // с устройства стираем всё: переписку, сохранённые отчёты, кэш, выбор ресторанов
+  for (const k of Object.keys(localStorage)) if (k.startsWith('iikobot.')) localStorage.removeItem(k);
+  for (const k of Object.keys(sessionStorage)) if (k.startsWith('iikobot.')) sessionStorage.removeItem(k);
   if (reload) location.hash = '#/'; window.dispatchEvent(new Event('iikobot:logout'));
 }
 

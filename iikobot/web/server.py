@@ -51,7 +51,7 @@ def _unb64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def check_init_data(init_data: str, bot_token: str, max_age: int = 24 * 3600) -> dict[str, Any]:
+def check_init_data(init_data: str, bot_token: str, max_age: int = 6 * 3600) -> dict[str, Any]:
     """Проверка подписи Telegram Mini App (core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)."""
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
     got = pairs.pop("hash", "")
@@ -72,12 +72,23 @@ MAX_JSON = 512 * 1024
 MAX_QUESTION = 2000
 
 
+def _device(ua: str) -> str:
+    """Коротко, что за устройство и браузер (из User-Agent)."""
+    os_ = next((n for k, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"),
+                               ("Mac OS", "Mac"), ("Linux", "Linux")) if k in ua), "неизвестное устройство")
+    br = next((n for k, n in (("Edg/", "Edge"), ("YaBrowser", "Яндекс Браузер"), ("OPR/", "Opera"), ("Firefox", "Firefox"),
+                              ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "браузер")
+    return f"{os_}, {br}"
+
+
 @dataclass
 class User:
     id: int
     name: str
     demo_login: bool = False
     sid: str = ""           # у демо-входа общий id 0 — переписки разных посетителей разводим по сессии
+    jti: str = ""
+    exp: int = 0
 
 
 @dataclass
@@ -100,7 +111,9 @@ class WebApp:
         self.users: dict[int | str, UserState] = {}
         self.files: dict[str, tuple[float, bytes, str, str]] = {}
         self.cache: dict[str, tuple[float, dict]] = {}
-        self.limits = {"expensive": RateLimit(int(os.getenv("WEB_AI_PER_MIN", "8"))),
+        self.sessions_path = Path(os.getenv("DB_PATH", "data/iikobot.db")).parent / "revoked_sessions.json"
+        self.revoked: dict[str, int] = self._load_revoked()
+        self.limits = {"expensive": RateLimit(int(os.getenv("WEB_AI_PER_MIN", "8"))), "ip": RateLimit(900),
                        "login": RateLimit(20), "api": RateLimit(int(os.getenv("WEB_API_PER_MIN", "240")))}
         self.version = self._version()
         self.csp = self._csp()
@@ -110,6 +123,7 @@ class WebApp:
     def issue(self, u: User) -> str:
         # «m» — режим сервера (демо/настоящий iiko): сессия из демо не открывает настоящие данные
         payload = _b64(json.dumps({"u": u.id, "n": u.name[:80], "d": u.demo_login, "m": self._mode(),
+                                   "j": secrets.token_hex(8),         # id сессии — чтобы «Выйти» отзывал её
                                    "s": u.sid or (secrets.token_hex(8) if u.demo_login else ""),
                                    "e": int(time.time()) + (1 if u.demo_login else SESSION_DAYS) * 86400}).encode())
         sig = _b64(hmac.new(self.secret, payload.encode(), hashlib.sha256).digest())
@@ -126,19 +140,46 @@ class WebApp:
         d = json.loads(_unb64(payload))
         if d["e"] < time.time():
             raise web.HTTPUnauthorized(text="Сессия истекла — войдите заново")
+        if d.get("j") in self.revoked:
+            raise web.HTTPUnauthorized(text="Вы вышли из приложения — войдите заново")
         if d.get("m") != self._mode():
             raise web.HTTPUnauthorized(text="Сервер переключён на другие данные — войдите заново")
         u = User(int(d["u"]), d.get("n", ""), bool(d.get("d")), str(d.get("s", "")))
         if u.demo_login and not self.s.demo:
             raise web.HTTPUnauthorized(text="Демо-вход закрыт — войдите через Telegram")
         if not u.demo_login and not self.svc.allowed(u.id):
+            self.svc.security(f"отказ: сессия пользователя {u.id}, которому закрыт доступ")
             raise web.HTTPForbidden(text="Доступ закрыт администратором бота")
+        u.jti, u.exp = str(d.get("j", "")), int(d["e"])
         # дальше в этом запросе всё считается с правами человека: управляющему — только его рестораны
         if u.demo_login:
             use_org(org_for(self.s.org, "director"))
         else:
             self.svc.act_as(u.id)
         return u
+
+    def _load_revoked(self) -> dict[str, int]:
+        try:
+            data = json.loads(self.sessions_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        return {k: int(v) for k, v in data.items() if int(v) > now}
+
+    def revoke(self, u: User) -> None:
+        """Отозвать сессию (кнопка «Выйти»): токен перестаёт работать, даже если его успели скопировать."""
+        if not u.jti:
+            return
+        now = time.time()
+        self.revoked = {k: v for k, v in self.revoked.items() if v > now}
+        self.revoked[u.jti] = u.exp
+        try:
+            self.sessions_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.sessions_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.revoked), encoding="utf-8")
+            tmp.replace(self.sessions_path)
+        except OSError as e:
+            log.warning("не сохранить отозванные сессии: %s", e)
 
     def _mode(self) -> str:
         return "demo" if self.s.demo else "live"
@@ -171,6 +212,14 @@ class WebApp:
             return False
         item.update(status="ok", user=User(user_id, name))
         return True
+
+    def login_info(self, code: str) -> str | None:
+        """Откуда пришёл запрос на вход — показываем в боте перед подтверждением."""
+        item = self.logins.get(code)
+        if not item or time.time() - item["t"] > 600 or item["status"] != "pending":
+            return None
+        return (f"Устройство: {_device(item.get('ua', ''))}\nIP: {item.get('ip') or '?'}\n"
+                f"Время: {datetime.now():%H:%M}")
 
     def deny_login(self, code: str) -> None:
         if code in self.logins:
@@ -212,6 +261,7 @@ class WebApp:
         r.add_post("/api/auth/link", self.auth_link)
         r.add_get("/api/auth/link/{code}", self.auth_link_poll)
         r.add_post("/api/auth/dev", self.auth_dev)
+        r.add_post("/api/auth/logout", self.auth_logout)
         r.add_get("/api/me", self.me)
         r.add_post("/api/data/{tool}", self.data)
         r.add_post("/api/chat", self.chat)
@@ -240,6 +290,10 @@ class WebApp:
         r.add_post("/api/access/invites", self.access_invite)
         r.add_delete("/api/access/invites/{code}", self.access_invite_delete)
         r.add_static("/assets/", STATIC / "assets", append_version=False)
+
+        async def hide_server(_req, resp):       # не сообщаем версии Python/aiohttp
+            resp.headers["Server"] = "iikobot"
+        app.on_response_prepare.append(hide_server)
         return app
 
     @web.middleware
@@ -297,7 +351,8 @@ class WebApp:
             kind = ("expensive" if path in EXPENSIVE
                     else "login" if path.startswith(LOGIN) and request.method == "POST" else "api")
             key = ("ip:" + self.client_ip(request)) if kind == "login" else who
-            if not self.limits[kind].hit(key):
+            if not self.limits[kind].hit(key) or not self.limits["ip"].hit(self.client_ip(request)):
+                self.svc.security(f"превышен лимит {kind}: {path} ({self.client_ip(request)})")
                 raise web.HTTPTooManyRequests(text="Слишком много запросов — подождите минуту")
         return await handler(request)
 
@@ -340,12 +395,15 @@ class WebApp:
         try:
             tg = check_init_data(str(body.get("init_data", "")), self.s.telegram_token)
         except (PermissionError, ValueError) as e:
+            self.svc.security(f"вход отклонён: неверная подпись Telegram ({self.client_ip(request)})")
             raise web.HTTPUnauthorized(text=str(e))
         uid = int(tg.get("id", 0))
         if not self.svc.allowed(uid):
+            self.svc.security(f"вход отклонён: нет доступа у {uid} ({self.client_ip(request)})")
             raise web.HTTPForbidden(text=f"Нет доступа. Ваш Telegram id: {uid} — передайте его администратору бота")
         name = " ".join(filter(None, [tg.get("first_name"), tg.get("last_name")])) or tg.get("username", "")
         u = User(uid, name)
+        self.svc.security(f"вход через Telegram: {uid} ({self.client_ip(request)})")
         return web.json_response({"token": self.issue(u), "user": {"id": u.id, "name": u.name}})
 
     async def auth_link(self, request: web.Request) -> web.Response:
@@ -356,7 +414,8 @@ class WebApp:
         if len(self.logins) > 5000:
             raise web.HTTPTooManyRequests(text="Слишком много попыток входа — попробуйте через несколько минут")
         code = secrets.token_urlsafe(18)
-        self.logins[code] = {"t": time.time(), "status": "pending"}
+        ua = request.headers.get("User-Agent", "")
+        self.logins[code] = {"t": time.time(), "status": "pending", "ip": self.client_ip(request), "ua": ua}
         return web.json_response({"code": code, "url": f"https://t.me/{self.bot.username}?start=web_{code}"})
 
     async def auth_link_poll(self, request: web.Request) -> web.Response:
@@ -368,6 +427,16 @@ class WebApp:
             self.logins.pop(request.match_info["code"], None)
             return web.json_response({"status": "ok", "token": self.issue(u), "user": {"id": u.id, "name": u.name}})
         return web.json_response({"status": item["status"]})
+
+    async def auth_logout(self, request: web.Request) -> web.Response:
+        try:
+            u = self.user(request)
+        except web.HTTPException:
+            return web.json_response({"ok": True})
+        self.revoke(u)
+        if not u.demo_login:
+            self.svc.security(f"выход: {u.id} ({self.client_ip(request)})")
+        return web.json_response({"ok": True})
 
     async def auth_dev(self, request: web.Request) -> web.Response:
         if not self.dev_login_allowed(request):
@@ -475,7 +544,10 @@ class WebApp:
         if len(data) > MAX_AUDIO:
             raise web.HTTPRequestEntityTooLarge(max_size=MAX_AUDIO, actual_size=len(data))
         name = part.filename or "voice.webm"
-        text = await self.svc.stt.transcribe(bytes(data), name)
+        try:   # испорченный или огромный файл не должен держать сервер
+            text = await asyncio.wait_for(self.svc.stt.transcribe(bytes(data), name[:100]), timeout=180)
+        except asyncio.TimeoutError:
+            raise web.HTTPRequestTimeout(text="Не удалось распознать запись за 3 минуты — запишите короче")
         return web.json_response({"text": text})
 
     async def action(self, request: web.Request) -> web.Response:
@@ -565,6 +637,7 @@ class WebApp:
             raise web.HTTPForbidden(text="Доступом управляет директор")
         if u.demo_login and request.method != "GET":
             # демо-вход открыт всем: через него нельзя выдать себе доступ, который останется после демо
+            self.svc.security(f"демо-вход пытался изменить доступ ({self.client_ip(request)})")
             raise web.HTTPForbidden(text="В демо-входе список доступа только для просмотра — войдите через Telegram")
         return u
 
@@ -597,6 +670,7 @@ class WebApp:
                                  [str(x) for x in b.get("restaurants") or []], self.svc.all_departments())
         except ValueError as e:
             raise web.HTTPBadRequest(text=str(e))
+        self.svc.security(f"доступ: {u.id} выдал {uid} роль {b.get('role')} {b.get('restaurants') or ''}")
         return web.json_response(self._access_out())
 
     async def access_delete(self, request: web.Request) -> web.Response:
@@ -608,6 +682,7 @@ class WebApp:
             self.svc.access.remove(uid)
         except ValueError as e:
             raise web.HTTPBadRequest(text=str(e))
+        self.svc.security(f"доступ: {u.id} убрал доступ у {uid}")
         return web.json_response(self._access_out())
 
     async def access_invite(self, request: web.Request) -> web.Response:
@@ -618,6 +693,7 @@ class WebApp:
                                           str(b.get("name", "")), u.id, self.svc.all_departments())
         except ValueError as e:
             raise web.HTTPBadRequest(text=str(e))
+        self.svc.security(f"доступ: {u.id} создал приглашение, роль {b.get('role')} {b.get('restaurants') or ''}")
         bot = getattr(self.bot, "username", "") or ""
         return web.json_response({**self._access_out(), "code": code,
                                   "url": f"https://t.me/{bot}?start=inv_{code}" if bot else ""})

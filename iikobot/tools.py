@@ -631,7 +631,14 @@ async def store_balances(ctx: ToolContext, args: dict) -> dict:
 
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
-        ast.Div: operator.truediv, ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Pow: operator.pow}
+        ast.Div: operator.truediv, ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Pow: lambda a, b: _pow(a, b)}
+
+
+def _pow(a: float, b: float) -> float:
+    """Степень с ограничением: 9**9**9**9 иначе повесит сервер."""
+    if abs(b) > 64 or abs(a) > 1e15:
+        raise ToolInputError("Слишком большая степень")
+    return float(a) ** b
 
 
 _FUNCS = {"abs": abs, "round": round, "min": min, "max": max}
@@ -657,7 +664,12 @@ def safe_eval(expr: str) -> float:
     s = expr.translate(_NORMALIZE).replace(",", ".")
     if s.endswith("%"):
         s = f"({s[:-1]})/100"
-    return ev(ast.parse(s, mode="eval"))
+    try:
+        return ev(ast.parse(s, mode="eval"))
+    except ToolInputError:
+        raise
+    except (OverflowError, ZeroDivisionError, SyntaxError, ValueError) as e:
+        raise ToolInputError(f"Не удалось посчитать: {e}")
 
 
 def _calc_one(expr: str) -> float:

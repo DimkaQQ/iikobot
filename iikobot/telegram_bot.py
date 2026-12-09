@@ -555,6 +555,7 @@ class IikoBot:
                     await m.answer("Приглашение устарело или уже использовано. Попросите директора прислать новое.")
                     return
                 self.svc.act_as(u.id)
+                self.svc.security(f"доступ: {u.id} принял приглашение, роль {mem.role} {mem.restaurants}")
                 where = ", ".join(mem.restaurants) if mem.restaurants else "все рестораны"
                 await m.answer(f"✅ Готово: вы — {ROLES.get(mem.role, mem.role).lower()} ({where}).")
                 await on_help(m)
@@ -565,12 +566,37 @@ class IikoBot:
                     await m.answer(f"Нет доступа к приложению. Ваш Telegram id: {m.from_user.id} — "
                                    "передайте его администратору бота.")
                     return
-                u = m.from_user
-                ok = self.web.approve_login(arg[4:], u.id, u.full_name or u.username or str(u.id))
-                await m.answer("✅ Вход подтверждён — вернитесь в приложение." if ok
-                               else "Ссылка для входа устарела. Нажмите «Войти через Telegram» в приложении ещё раз.")
+                info = self.web.login_info(arg[4:])
+                if info is None:
+                    await m.answer("Ссылка для входа устарела. Нажмите «Войти через Telegram» в приложении ещё раз.")
+                    return
+                # не подтверждаем молча: такую ссылку мог прислать злоумышленник, чтобы войти под вами
+                kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="✅ Да, это я", callback_data=f"wl:ok:{arg[4:]}"),
+                    InlineKeyboardButton(text="✕ Нет", callback_data=f"wl:no:{arg[4:]}")]])
+                await m.answer(f"Вход в приложение iikobot\n{info}\n\nЭто вы сейчас входите на своём устройстве? "
+                               "Если ссылку вам прислали или вы ничего не открывали — нажмите «Нет».", reply_markup=kb)
                 return
             await on_help(m)
+
+        @dp.callback_query(F.data.startswith("wl:"))
+        async def on_web_login(c: CallbackQuery) -> None:
+            _, choice, code = (c.data or "").split(":", 2)
+            u = c.from_user
+            if self.web is None or not self.svc.allowed(u.id):
+                await c.answer("Нет доступа", show_alert=True)
+                return
+            if choice == "ok":
+                ok = self.web.approve_login(code, u.id, u.full_name or u.username or str(u.id))
+                text = ("✅ Вход подтверждён — вернитесь в приложение." if ok
+                        else "Ссылка для входа устарела. Нажмите «Войти через Telegram» в приложении ещё раз.")
+            else:
+                self.web.deny_login(code)
+                self.svc.security(f"вход отклонён пользователем {u.id}")
+                text = "Вход отменён. Если вы ничего не открывали — кто-то пытался войти под вами; ссылка больше не работает."
+            await c.answer()
+            if c.message:
+                await c.message.edit_text(text)
 
         @dp.message(Command("start", "help"))
         async def on_help(m: Message) -> None:

@@ -94,7 +94,8 @@ def build_path(e: dict[str, Any], path_params: dict[str, Any]) -> str:
         if name not in path_params or str(path_params[name]).strip() == "":
             raise ValueError(f"Нужен параметр пути {name} (путь {e['path']})")
         val = str(path_params[name])
-        if "/" in val or ".." in val:
+        # только id/коды: иначе «?», «#», «%2F» или «..» дописали бы свой путь или параметры к запросу
+        if ".." in val or not re.fullmatch(r"[\w.:\-]{1,100}", val):
             raise ValueError(f"Недопустимое значение {name}")
         path = path.replace("{" + name + "}", val)
     return path

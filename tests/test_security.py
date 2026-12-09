@@ -19,6 +19,8 @@ def _files(monkeypatch, tmp_path):
     monkeypatch.setenv("ACCESS_PATH", str(tmp_path / "access.json"))
     monkeypatch.setenv("REPORTS_PATH", str(tmp_path / "reports.json"))
     monkeypatch.setenv("DB_ENABLED", "false")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "db.sqlite"))      # отозванные сессии — во временной папке
+    monkeypatch.setenv("SECURITY_LOG", str(tmp_path / "security.log"))
 
 
 async def demo_login(c):
@@ -150,3 +152,51 @@ async def test_report_text_respects_ai_limit(client):
     client.svc.usage._smart["111"] = 1
     with pytest.raises(ValueError, match="лимит"):
         await client.svc.report_text("Отчёт", [("Итоги", {"итого": {"выручка": 1}})], 111)
+
+
+async def test_logout_revokes_stolen_token(client, tmp_path, monkeypatch):
+    h = await login(client)
+    assert (await client.get("/api/me", headers=h)).status == 200
+    assert (await client.post("/api/auth/logout", headers=h)).status == 200
+    r = await client.get("/api/me", headers=h)                  # тот же токен после «Выйти»
+    assert r.status == 401
+    assert client.web._load_revoked()                            # отзыв переживает перезапуск
+    assert (await client.get("/api/me", headers=await login(client))).status == 200   # новый вход работает
+
+
+async def test_login_link_shows_device_and_needs_confirmation(client):
+    r = await (await client.post("/api/auth/link", headers={"User-Agent": "Mozilla/5.0 (iPhone) Safari"})).json()
+    info = client.web.login_info(r["code"])
+    assert "iPhone" in info and "IP:" in info
+    client.web.deny_login(r["code"])                             # нажали «Нет»
+    assert client.web.login_info(r["code"]) is None
+    assert not client.web.approve_login(r["code"], 111, "Анна")
+    assert (await (await client.get(f"/api/auth/link/{r['code']}")).json())["status"] == "denied"
+
+
+async def test_server_version_hidden_and_security_log(client, tmp_path, monkeypatch):
+    r = await client.get("/api/config")
+    assert r.headers["Server"] == "iikobot"
+    import logging
+    log = tmp_path / "security.log"
+    monkeypatch.setenv("SECURITY_LOG", str(log))
+    logging.getLogger("iikobot.security").handlers.clear()
+    await client.post("/api/auth/telegram", json={"init_data": "hash=bad&auth_date=1"})
+    for h in logging.getLogger("iikobot.security").handlers:
+        h.flush()
+    assert "неверная подпись" in log.read_text(encoding="utf-8")
+    logging.getLogger("iikobot.security").handlers.clear()
+
+
+def test_calculator_and_path_params_cannot_be_abused():
+    from iikobot.iiko_api import build_path
+    from iikobot.tools import safe_eval
+    assert safe_eval("2**10") == 1024
+    for bad in ("9**9**9**9", "10**400", "1/0"):
+        with pytest.raises(ToolInputError):
+            safe_eval(bad)
+    e = {"path": "/employees/byId/{id}"}
+    assert build_path(e, {"id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"}).endswith("afa6")
+    for bad in ("x?key=1", "a%2Fb", "..", "a#b", "a/b", "a b"):
+        with pytest.raises(ValueError):
+            build_path(e, {"id": bad})

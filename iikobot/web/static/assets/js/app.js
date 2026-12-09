@@ -102,7 +102,7 @@ function login(msg = '') {
       try {
         const r = await api('/api/auth/link/' + link.code);
         if (r.status === 'ok') { setToken(r.token); haptic('success'); boot(); return; }
-        if (r.status === 'denied') { login('Бот ответил, что у этого аккаунта нет доступа. Попросите администратора добавить ваш Telegram id.'); return; }
+        if (r.status === 'denied') { login('Вход не подтверждён: в боте нажали «Нет» или у этого аккаунта нет доступа. Если доступа нет — попросите директора прислать приглашение.'); return; }
         if (r.status === 'expired') { login('Ссылка устарела — попробуйте ещё раз.'); return; }
       } catch { /* сеть — пробуем дальше */ }
       setTimeout(poll, 2000);
