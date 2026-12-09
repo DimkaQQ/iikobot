@@ -558,7 +558,7 @@ def _facts_numbers(facts: Any) -> set[float]:
     return vals
 
 
-_OTHER_MONEY = re.compile(r"(\d|\b(?:млн|млрд|тыс)\.?)\s*(?:₽|руб(?:лей|ля|ль)?\.?|₸|тенге|тг)(?=\s|$|[,;:)!?.])", re.I)
+_OTHER_MONEY = re.compile(r"(\d|\b(?:млн|млрд|тыс)\.?)\s*(?:₽|руб(?:лей|ля|ль)?|₸|тенге|тг)(?=\s|$|[,;:)!?.])", re.I)
 
 
 def fix_currency(text: str, cur: str) -> str:
