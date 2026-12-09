@@ -82,6 +82,11 @@ _VALUES = {
 def human_header(key: str) -> str:
     if key in _HEADERS:
         return _HEADERS[key]
+    if "." in key:  # «итого.выручка_со_скидкой» → «Итого: выручка»
+        head, _, tail = key.rpartition(".")
+        return f"{human_header(head)}: {human_header(tail).lower()}"
+    if key.startswith("доля_") and key.endswith("_%"):
+        return "Доля " + human_header(key[5:-2]).lower() + ", %"
     text = key.replace("_%", ", %").replace("_", " ")
     return text[:1].upper() + text[1:]
 

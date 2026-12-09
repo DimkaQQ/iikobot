@@ -1,6 +1,7 @@
 // Конструктор отчётов (строки × показатели × фильтры, как сводные отчёты iiko) и рассылка по расписанию.
 // Отчёт собирает сервер кодом из тех же данных iiko — ИИ не участвует, поэтому это бесплатно и быстро.
-import { api, deps, download, esc, fmt, fmtRange, haptic, icon, openLink, range, sheet, state, toast } from './core.js';
+import { exportXlsx } from './views.js';
+import { api, deps, esc, fmt, fmtRange, haptic, icon, openLink, range, sheet, state, toast } from './core.js';
 
 const $ = (root, sel) => root.querySelector(sel);
 let META = null;
@@ -69,6 +70,7 @@ export async function builder(root, q) {
       || '<p class="empty">Шаблонов пока нет</p>';
     root.querySelectorAll('.tpl').forEach((b) => b.addEventListener('click', () => {
       cur = list.find((t) => t.id === b.dataset.id); spec = pick(cur); haptic('select'); drawList(); drawEditor();
+      history.replaceState(null, '', `#/reports?tab=builder&id=${encodeURIComponent(cur.id)}`);
       run().then(() => { if (!matchMedia('(min-width: 900px)').matches) $(root, '#result').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     }));
   };
@@ -99,7 +101,7 @@ export async function builder(root, q) {
       </div>
       <div class="field-row">
         <label class="field"><span>Период</span><select id="f-period">${Object.entries(M.periods).map(([k, t]) => `<option value="${k}" ${spec.period === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
-        <label class="field"><span>Сортировка</span><select id="f-sort"><option value="">по выручке, даты и часы — по порядку</option>${spec.metrics.map((m) => `<option value="${m}" ${spec.sort === m ? 'selected' : ''}>${esc(M.metrics[m].title)}</option>`).join('')}</select></label>
+        <label class="field"><span>Сортировка</span><select id="f-sort"><option value="">Обычная</option>${spec.metrics.map((m) => `<option value="${m}" ${spec.sort === m ? 'selected' : ''}>${esc(M.metrics[m].title)}</option>`).join('')}</select></label>
         <label class="field"><span>Топ строк в группе</span><input id="f-top" type="number" min="0" max="500" value="${spec.top || ''}" placeholder="все"></label>
       </div>
       ${M.admin && editable ? `<label class="check"><input type="checkbox" id="f-shared" ${spec.shared ? 'checked' : ''}>Общий — виден всем пользователям</label>` : ''}
@@ -160,13 +162,18 @@ export async function builder(root, q) {
         ${(p.notes || []).map((n) => `<p class="notice info">${esc(n)}</p>`).join('')}<div id="pv"></div>
         <div class="actions" style="margin-top:12px">
           <button class="btn" id="x">${icon('download', 18)}Excel</button>
-          <button class="btn" id="gs" ${state.me.features.sheets ? '' : 'aria-disabled="true" title="Google Таблицы не подключены (см. README)"'}>${icon('table', 18)}Google Таблица</button>
+          ${state.me.features.sheets ? `<button class="btn" id="gs">${icon('table', 18)}Google Таблица</button>` : ''}
           ${state.me.features.telegram_send ? `<button class="btn" id="tg">${icon('plane', 18)}В Telegram</button>` : ''}
         </div></section>`;
+      if (!p.groups.some((g) => (g.rows || []).length)) {
+        $(out, '#pv').innerHTML = '<p class="empty">По выбранным фильтрам за этот период ничего не продано. Проверьте фильтры (официант или блюдо могут быть из другого ресторана) или период.</p>';
+        $(out, '.actions').hidden = true;
+        return;
+      }
       pivotTable($(out, '#pv'), p);
       const secs = [{ title: p.name, result_id: d.result_id }];
-      $(out, '#x').addEventListener('click', async (e) => { const b = e.currentTarget; b.disabled = true; try { const f = await api('/api/export/xlsx', { title, sections: secs }); await download(f.url, f.name); } catch (er) { toast(er.message, 'error'); } finally { b.disabled = false; } });
-      $(out, '#gs').addEventListener('click', async (e) => { const b = e.currentTarget; b.disabled = true; try { const f = await api('/api/export/sheets', { title, sections: secs }); toast('Таблица готова', 'success'); openLink(f.url); } catch (er) { toast(er.message, 'error'); } finally { b.disabled = false; } });
+      $(out, '#x').addEventListener('click', (e) => exportXlsx(title, secs, e.currentTarget));
+      $(out, '#gs')?.addEventListener('click', async (e) => { const b = e.currentTarget; b.disabled = true; try { const f = await api('/api/export/sheets', { title, sections: secs }); toast('Таблица готова', 'success'); openLink(f.url); } catch (er) { toast(er.message, 'error'); } finally { b.disabled = false; } });
       $(out, '#tg')?.addEventListener('click', async (e) => { const b = e.currentTarget; b.disabled = true; try { await api('/api/export/telegram', { title, sections: secs }); toast('Отправил файл в Telegram', 'success'); } catch (er) { toast(er.message, 'error'); } finally { b.disabled = false; } });
     } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
   }
@@ -193,7 +200,7 @@ export async function mailing(root) {
         <div class="panel-head"><h2>${esc(s.name)}</h2><label class="switch" title="${s.enabled ? 'Выключить' : 'Включить'}"><input type="checkbox" data-toggle ${s.enabled ? 'checked' : ''}><span></span></label></div>
         <p class="sub-when">${icon('clock', 16)} ${esc(s.schedule)}</p>
         <p class="sub-parts">${s.parts.length ? s.parts.map((p) => `<span class="tag">${esc(partName(p))}</span>`).join(' ') : '<span class="tag warn">ничего не выбрано</span>'}</p>
-        <div class="panel-foot"><span>Следующая: ${esc(s.next)}</span><span class="actions"><button class="link-btn" data-edit>Изменить</button>${M.can_mail ? '<button class="link-btn" data-send>Прислать сейчас</button>' : ''}</span></div>
+        <div class="panel-foot"><span>${/^не придёт/.test(s.next) ? 'Не придёт: рассылка выключена или пустая' : `Следующая: ${esc(s.next)}`}</span><span class="actions"><button class="link-btn" data-edit>Изменить</button>${M.can_mail ? '<button class="link-btn" data-send>Прислать сейчас</button>' : ''}</span></div>
       </section>`).join('') || '<p class="empty">Рассылок пока нет.</p>'}</div>
       <div class="actions" style="margin-top:var(--gap)"><button class="btn primary" id="add">${icon('new', 18)}Новая рассылка</button></div>`;
     $(root, '#add').addEventListener('click', () => edit(null));

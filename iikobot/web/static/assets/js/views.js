@@ -89,6 +89,7 @@ export async function overview(root) {
     kpis.innerHTML = `<div class="kpi" style="grid-column:1/-1">${errorHTML(e)}</div>`;
     kpis.querySelector('[data-retry]')?.addEventListener('click', () => overview(root));
     $(root, '#finding').textContent = '';
+    root.querySelectorAll('section.panel').forEach((n) => { n.hidden = true; });   // без данных — без пустых карточек
     return;
   }
   const s = summary.итого || {}, ch = summary['изменение_%'] || {}, prev = summary.предыдущий_период?.итого || {};
@@ -104,7 +105,7 @@ export async function overview(root) {
   if (rc != null && prev.выручка_со_скидкой) finding += rc === 0 ? `, как ${esc(fmtRange(pr))}` : ` — на ${fmt.dec(Math.abs(rc), 1)}% ${rc > 0 ? 'больше' : 'меньше'}, чем ${esc(fmtRange(pr))}`;
   if (s.средний_чек != null) finding += `; средний чек ${fmt.money(s.средний_чек)}`;
   finding += '.';
-  if (r.to >= todayISO) finding += ' День ещё идёт — сегодняшние цифры неполные.';
+  if (r.from <= todayISO && r.to >= todayISO) finding += ' День ещё идёт — сегодняшние цифры неполные.';
   $(root, '#finding').innerHTML = staleNote(summary) + finding;
 
   // 2. динамика: текущий период против прошлого той же длины
@@ -128,13 +129,13 @@ export async function overview(root) {
       const hours = [...new Set([...rows, ...prows].map((x) => String(x.hour).padStart(2, '0')))].sort();
       const map = Object.fromEntries(rows.map((x) => [String(x.hour).padStart(2, '0'), x.выручка_со_скидкой]));
       const pmap = Object.fromEntries(prows.map((x) => [String(x.hour).padStart(2, '0'), x.выручка_со_скидкой]));
-      labels = hours.map((h) => h + ':00'); a = hours.map((h) => map[h] ?? 0); b = hours.map((h) => pmap[h] ?? 0);
+      labels = hours.map((h) => h); a = hours.map((h) => map[h] ?? 0); b = hours.map((h) => pmap[h] ?? 0);
     }
     el.innerHTML = '';
     const res = C().line(el, {
       labels, height: 230, format: fmt.money, tickFormat: fmt.compact,
       series: [{ name: fmtRange(r), values: a }, { name: fmtRange(pr), values: b, colour: 'var(--chart-muted)', dash: true }],
-      xAt: labels.length > 10 ? labels.map((_, i) => i).filter((i) => i % Math.ceil(labels.length / 7) === 0) : null,
+      xAt: labels.length > 10 ? labels.map((_, i) => i).filter((i) => i % Math.ceil(labels.length / (r.from === r.to ? 6 : 7)) === 0) : null,
     });
     if (res?.legend) $(root, '#trend-legend').replaceChildren(res.legend);
   }, { lines: 0, block: true });
@@ -153,7 +154,8 @@ export async function overview(root) {
       const una = (c.смены || []).filter((x) => x.статус === 'UNACCEPTED');
       if (bad.length) push('bad', `Расхождения в кассе: ${bad.length} ${plural(bad.length, 'смена', 'смены', 'смен')}`, `итого ${fmt.money(c.итого?.расхождение)}`, '#/cash');
       if (una.length) push('warn', `Не приняты смены: ${una.length}`, 'закрытые, но не принятые в iiko', '#/cash');
-      if (!bad.length && !una.length) push('ok', 'Касса без расхождений', `${c.итого?.смен ?? 0} ${plural(c.итого?.смен ?? 0, 'смена', 'смены', 'смен')} за период`, '#/cash');
+      if (!bad.length && !una.length && (c.итого?.смен ?? 0) === 0) push('', 'Кассовых смен за период нет', '', '#/cash');
+      else if (!bad.length && !una.length) push('ok', 'Касса без расхождений', `${c.итого?.смен ?? 0} ${plural(c.итого?.смен ?? 0, 'смена', 'смены', 'смен')} за период`, '#/cash');
     } else push('', 'Кассовые смены не загрузились', esc(cash.reason?.message || ''), '#/cash');
     if (del.status === 'fulfilled') {
       const d = del.value;
@@ -167,7 +169,7 @@ export async function overview(root) {
     }
     if (s['фудкост_%'] != null && prev['фудкост_%'] != null && s['фудкост_%'] - prev['фудкост_%'] >= 1) push('warn', `Фудкост вырос до ${fmt.pct(s['фудкост_%'])}`, `было ${fmt.pct(prev['фудкост_%'])}`, '#/menu');
     if (att.status === 'fulfilled') {
-      const open = (att.value.явки || []).filter((x) => !x.конец);
+      const open = (att.value.явки || []).filter(isOpenShift);
       push('', `Сейчас на смене: ${open.length}`, open.slice(0, 4).map((x) => esc(x.сотрудник.split(' ')[0])).join(', ') + (open.length > 4 ? ' и др.' : ''), '#/shifts', 'Кто');
     }
     el.innerHTML = items.join('') || '<li><span class="what">Всё спокойно</span></li>';
@@ -244,6 +246,8 @@ function tabs(active) {
   return `<nav class="tabs" aria-label="Разделы аналитики">${ANALYTICS_TABS.map(([k, t]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
 }
 
+// незакрытая явка: в iiko нет даты конца (у нас — текст «на смене…» вместо даты)
+const isOpenShift = (x) => !x.конец || !/^\d{4}-\d\d-\d\d/.test(String(x.конец));
 const DIMS = [['dish', 'Блюда'], ['dish_group', 'Группы'], ['dish_category', 'Категории'], ['waiter', 'Официанты'], ['day', 'По дням'],
   ['hour', 'По часам'], ['weekday', 'Дни недели'], ['pay_type', 'Оплаты'], ['order_type', 'Тип заказа'], ['discount_type', 'Скидки'], ['department', 'Рестораны']];
 
@@ -271,6 +275,7 @@ export async function sales(root, q) {
       const v = x[labelKey];
       if (by === 'day') return fmtDay(v);
       if (by === 'hour') return `${String(v).padStart(2, '0')}:00`;
+      if (by === 'weekday') return String(v).replace(/^\d+\.\s*/, '');
       return v || '(не указано)';
     };
     // график для времени
@@ -283,7 +288,7 @@ export async function sales(root, q) {
     }
     const maxRev = Math.max(...rows.map((x) => x.выручка_со_скидкой || 0)) || 1;
     const cols = [
-      { key: labelKey, title: DIMS.find(([k]) => k === by)[1].replace('По ', '').replace(/^./, (c) => c.toUpperCase()), cls: 'name', html: (x) => esc(label(x)), sortVal: (x) => (by === 'hour' ? +x.hour : x[labelKey]) },
+      { key: labelKey, title: { day: 'День', hour: 'Час', weekday: 'День недели' }[by] || DIMS.find(([k]) => k === by)[1], cls: 'name', html: (x) => esc(label(x)), sortVal: (x) => (by === 'hour' ? +x.hour : x[labelKey]) },
       { key: 'выручка_со_скидкой', title: 'Выручка', num: true, html: (x) => `${moneyHTML(x.выручка_со_скидкой)}<span class="cell-bar" style="width:${Math.max(1, (x.выручка_со_скидкой / maxRev) * 100)}%;margin-left:auto"></span>` },
       { key: 'доля_выручки_%', title: 'Доля', num: true, html: (x) => pct(x['доля_выручки_%']) },
       { key: 'блюд_шт', title: 'Блюд', num: true, html: (x) => n0(x.блюд_шт) },
@@ -351,7 +356,8 @@ export async function waiters(root) {
       { key: 'гостей', title: 'Гостей', num: true, html: (x) => n0(x.гостей) },
       { key: 'средний_чек', title: 'Ср. чек', num: true, html: (x) => fmt.money(x.средний_чек) },
       { key: 'блюд_на_чек', title: 'Блюд на чек', num: true, html: (x) => fmt.dec(x.блюд_на_чек, 1) },
-      { key: 'допродажи_доля_выручки_%', title: 'Допродажи', num: true, html: (x) => `${pct(x['допродажи_доля_выручки_%'])}<span class="sub">${fmt.money(x.допродажи_выручка)}</span>` },
+      { key: 'допродажи_доля_выручки_%', title: 'Допродажи', num: true, html: (x) => pct(x['допродажи_доля_выручки_%']) },
+      { key: 'допродажи_выручка', title: 'Допродажи, ₸', num: true, html: (x) => fmt.money(x.допродажи_выручка) },
       { key: 'допродажи_шт_на_чек', title: 'Доп. на чек', num: true, html: (x) => fmt.dec(x.допродажи_шт_на_чек, 2) },
       { key: 'скидки', title: 'Скидки', num: true, html: (x) => fmt.money(x.скидки) },
     ], rows, { sort: { key: 'выручка_со_скидкой', dir: 'desc' } });
@@ -369,10 +375,10 @@ export async function shifts(root) {
     const d = await data('employee_attendance', args());
     rid = d.result_id;
     const t = d.итого || {};
-    $(root, '#tot').textContent = `${fmt.int(t.смен)} смен, ${fmt.hours(t.часов)}`;
+    $(root, '#tot').textContent = `${fmt.int(t.смен)} ${plural(t.смен || 0, 'смена', 'смены', 'смен')}, ${fmt.hours(t.часов)}`;
     const now = $(root, '#now');
     if (now) {
-      const open = (d.явки || []).filter((x) => !x.конец);
+      const open = (d.явки || []).filter(isOpenShift);
       now.innerHTML = open.length ? `<ol class="rank">${open.map((x) => `<li><span class="bar"><span>${esc(x.сотрудник)} <small>${esc(x.должность || '')}</small></span></span><b>с ${esc(fmtTime(x.начало))}</b></li>`).join('')}</ol>` : '<p class="empty">Открытых смен нет.</p>';
     }
     table(el, [
@@ -429,7 +435,7 @@ export async function cash(root) {
       <div class="kpi"><div class="kpi-label">Расхождение</div><div class="kpi-value ${Math.abs(diff) >= 0.01 ? 'neg' : ''}">${moneyHTML(diff)}</div></div>`;
     const st = { OPEN: '<span class="tag a">открыта</span>', UNACCEPTED: '<span class="tag warn">не принята</span>', ACCEPTED: '<span class="tag">принята</span>', CLOSED: '<span class="tag">закрыта</span>' };
     table(el, [
-      { key: 'открыта', title: 'Смена', cls: 'name', html: (x) => `${esc(fmtDay(x.открыта))} <span class="sub">№${esc(x['смена_№'])}, касса ${esc(x['касса_№'])}, ${esc(x.кассир || '')}</span>` },
+      { key: 'открыта', title: 'Смена', cls: 'name', html: (x) => `${esc(fmtDay(x.открыта))}<span class="sub">№${esc(x['смена_№'])} · касса ${esc(x['касса_№'])}${x.кассир ? ' · ' + esc(x.кассир) : ''}</span>` },
       { key: 'статус', title: 'Статус', html: (x) => st[x.статус] || esc(x.статус) },
       { key: 'заказы_со_скидкой', title: 'Заказы', num: true, html: (x) => moneyHTML(x.заказы_со_скидкой) },
       { key: 'наличные', title: 'Наличные', num: true, html: (x) => moneyHTML(x.наличные) },
@@ -521,11 +527,11 @@ export async function reports(root, q) {
   }
   let tpl = sessionStorage.getItem('iikobot.tpl') || 'chain';
   root.innerHTML = `${head('Отчёты', `${esc(scopeLabel())}, ${esc(fmtRange(r))} — данные берутся из iiko в момент формирования`)}${tabsHTML}
-    <div class="grid two">
+    <div class="grid two no-print">
       <section><h2 class="section-title" style="margin-top:0">Что собрать</h2><div class="choice" id="tpls">${TEMPLATES.map(([k, t, s]) => `<label><input type="radio" name="tpl" value="${k}" ${k === tpl ? 'checked' : ''}><span><b>${esc(t)}</b><small>${esc(s)}</small></span></label>`).join('')}</div></section>
       <section><details id="secs-box" class="secs-box"><summary class="section-title" style="margin-top:0;cursor:pointer">Разделы: <span id="secs-n"></span></summary><div class="choice" id="secs"></div></details></section>
     </div>
-    <div class="actions" style="margin-top:var(--gap)"><button class="btn primary" id="build">${icon('doc', 18)}Сформировать</button></div>
+    <div class="actions no-print" style="margin-top:var(--gap)"><button class="btn primary" id="build">${icon('doc', 18)}Сформировать</button></div>
     <div id="out" style="margin-top:var(--gap)"></div>`;
   const secsEl = $(root, '#secs');
   const drawSecs = () => {
@@ -561,7 +567,7 @@ export async function reports(root, q) {
     out.innerHTML = `<header class="page-head"><h1 style="font-size:20px">${esc(title)}</h1><p class="finding">Сформировано ${new Date().toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}${state.me?.demo ? '. Демо-данные.' : ''}</p></header>
       <div class="report-actions actions">
         <button class="btn primary" id="x">${icon('download', 18)}Excel</button>
-        <button class="btn" id="gs" ${me.features.sheets ? '' : 'aria-disabled="true" title="Google Таблицы не подключены (см. README)"'}>${icon('table', 18)}Google Таблица</button>
+        ${me.features.sheets ? `<button class="btn" id="gs">${icon('table', 18)}Google Таблица</button>` : ''}
         ${me.features.telegram_send ? `<button class="btn" id="tgsend">${icon('plane', 18)}В Telegram</button>` : ''}
         <button class="btn" id="pr">${icon('print', 18)}PDF</button>
         ${me.features.assistant ? `<button class="btn wide" id="aitext">${icon('spark', 18)}Текст для руководителя</button>` : ''}
@@ -590,9 +596,12 @@ export async function reports(root, q) {
       try {
         // текст пишется по уже собранным цифрам отчёта — одним запросом, за секунды
         const res = await api('/api/report/text', { title, sections: secs });
-        out.querySelector('#ai-text').textContent = res.text;
+        const t = out.querySelector('#ai-text'); t.classList.remove('error'); t.textContent = res.text;
         out.querySelector('#ai-copy').hidden = false;
-      } catch (er) { out.querySelector('#ai-text').textContent = er.message; } finally { b.disabled = false; b.innerHTML = was; }
+      } catch (er) {
+        const t = out.querySelector('#ai-text'); t.classList.add('error'); out.querySelector('#ai-copy').hidden = true;
+        t.textContent = `Не получилось написать текст: ${er.message} Таблицы, Excel и PDF работают и без этого.`;
+      } finally { b.disabled = false; b.innerHTML = was; }
     });
     out.querySelector('#ai-copy').addEventListener('click', () => copyText(out.querySelector('#ai-text').textContent));
     out.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -628,7 +637,7 @@ function cellText(k, v) {
   if (typeof v === 'number') {
     if (k.includes('%')) return fmt.pct(v);
     if (MONEY_KEY.test(k) || k === 'выручка_на_гостя') return fmt.money(v);
-    return fmt.dec(v, v % 1 ? (Math.abs(v) < 10 ? 2 : 1) : 0);
+    return fmt.dec(v, v % 1 ? (Math.abs(v) < 1 ? 2 : 1) : 0);
   }
   if (Array.isArray(v)) return v.join(', ');
   const t = String(v);
@@ -665,7 +674,7 @@ function preview(el, d, showTotals = true) {
       || ('фудкост_%' in r0 && ['скидки', 'себестоимость'].includes(c)) || (perItem && ['чеков', 'средний_чек'].includes(c));
     const cols = Object.keys(r0).filter((c) => typeof r0[c] !== 'object' && !drop(c)).slice(0, 6);
     const isNum = (c) => typeof rows[0][c] === 'number';
-    html += `<div class="table-wrap" style="margin-top:${html ? 12 : 0}px"><table><thead><tr>${cols.map((c) => `<th class="${isNum(c) ? 'n' : ''}">${esc(colName(c))}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 8).map((r) => `<tr>${cols.map((c) => `<td class="${isNum(c) ? 'n' : ['day', 'hour', 'открыта', 'закрыта', 'начало', 'конец'].includes(c) ? 'nw' : ''}">${esc(cellText(c, r[c]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 8 ? `<p class="more-rows">И ещё ${rows.length - 8} ${plural(rows.length - 8, 'строка', 'строки', 'строк')} — все в файле.</p>` : ''}`;
+    html += `<div class="table-wrap" style="margin-top:${html ? 12 : 0}px"><table><thead><tr>${cols.map((c) => `<th class="${isNum(c) ? 'n' : ''}">${esc(colName(c))}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 8).map((r) => `<tr>${cols.map((c) => `<td class="${isNum(c) ? 'n' : ['day', 'hour', 'открыта', 'закрыта', 'начало', 'конец'].includes(c) ? 'nw' : ''}">${c.startsWith('изменение_') && typeof r[c] === 'number' ? changeCell(r[c]) : esc(cellText(c, r[c]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 8 ? `<p class="more-rows">И ещё ${rows.length - 8} ${plural(rows.length - 8, 'строка', 'строки', 'строк')} — все в файле.</p>` : ''}`;
   }
   el.innerHTML = html || '<p class="empty">Нет данных за этот период.</p>';
 }
@@ -678,8 +687,8 @@ function saveChat() { try { sessionStorage.setItem('iikobot.chat', JSON.stringif
 
 export async function assistant(root) {
   const me = state.me;
-  root.innerHTML = `${head('Ассистент', '', `<button class="btn" id="new" style="min-height:36px">${icon('new', 18)}Новый разговор</button>`)}
-    ${me.features.assistant ? '' : '<div class="notice">Ассистент не настроен: нужен ANTHROPIC_API_KEY в .env. Дашборды и отчёты работают и без него.</div>'}
+  root.innerHTML = `${head('Ассистент', '', `<button class="btn" id="new">${icon('new', 18)}Новый разговор</button>`)}
+    ${me.features.assistant ? '' : '<div class="notice">Ассистент пока не подключён — обратитесь к администратору. Сводка, аналитика и отчёты работают и без него.</div>'}
     <div class="chat" id="chat" aria-live="polite"></div>
     <form class="composer" id="form" autocomplete="off">
       <button type="button" class="round ghost" id="mic" aria-label="Сказать голосом">${icon('mic', 20)}</button>
@@ -713,12 +722,21 @@ export async function assistant(root) {
     box.querySelector('[data-no]')?.addEventListener('click', () => go(false));
   });
   const scroll = () => requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }));
+  // длинный ответ показываем с начала, а не с конца
+  const scrollToAnswer = () => requestAnimationFrame(() => {
+    const last = chat.lastElementChild;
+    if (last && last.offsetHeight > innerHeight * 0.5) last.scrollIntoView({ behavior: 'smooth', block: 'start' }); else scroll();
+  });
+  // высота поля ввода меняется — чат снизу отступает ровно на неё
+  const composer = root.querySelector('.composer');
+  const ro = new ResizeObserver(() => document.documentElement.style.setProperty('--composer-h', `${composer.offsetHeight}px`));
+  ro.observe(composer);
   let busy = false;
   async function ask(text, voice = false) {
     text = text.trim();
     if (!text || busy) return;
     if (!me.features.assistant) { toast('Ассистент не настроен'); return; }
-    busy = true; haptic('light');
+    busy = true; $(root, '#send').disabled = true; haptic('light');
     chatLog.push({ role: 'me', text, voice }, { role: 'bot', pending: true });
     render(); scroll();
     try {
@@ -729,12 +747,20 @@ export async function assistant(root) {
       chatLog[chatLog.length - 1] = { role: 'bot', text: e.message };
       haptic('error');
     }
-    busy = false; saveChat(); render(); scroll();
+    busy = false; $(root, '#send').disabled = false; saveChat(); render(); scrollToAnswer();
   }
   render(); scroll();
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $(root, '#form').requestSubmit(); } });
-  $(root, '#form').addEventListener('submit', (e) => { e.preventDefault(); const t = ta.value; ta.value = ''; ta.style.height = ''; ask(t); });
+  // пока поле в фокусе, панель ввода опущена (таббар скрыт): кнопки не должны забирать фокус,
+  // иначе панель прыгает вверх между нажатием и отпусканием и тап уходит мимо
+  ['#send', '#mic'].forEach((sel) => $(root, sel).addEventListener('pointerdown', (e) => { if (document.activeElement === ta) e.preventDefault(); }));
+  $(root, '#form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (matchMedia('(pointer: coarse)').matches) ta.blur();
+    if (busy) { toast('Дождитесь ответа на предыдущий вопрос — текст останется в поле'); return; }
+    const t = ta.value; ta.value = ''; ta.style.height = ''; ask(t);
+  });
   $(root, '#new').addEventListener('click', async () => { chatLog.length = 0; saveChat(); render(); try { await api('/api/chat/reset', {}); } catch { /* */ } toast('Начали заново'); });
 
   // голос: запись в браузере → распознавание на сервере (тот же движок, что для голосовых в боте)
@@ -770,7 +796,7 @@ export async function assistant(root) {
     timer = setInterval(() => { const s = Math.floor((Date.now() - started) / 1000); $(root, '#rectime').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (s >= 300) rec.stop(); }, 250);
   });
   $(root, '#reccancel').addEventListener('click', () => { cancelled = true; rec?.stop(); });
-  return () => { if (rec?.state === 'recording') { cancelled = true; rec.stop(); } };
+  return () => { ro.disconnect(); if (rec?.state === 'recording') { cancelled = true; rec.stop(); } };
 }
 function linkify(s) { return s.replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u.length > 60 ? u.slice(0, 57) + '…' : u}</a>`); }
 
@@ -782,8 +808,6 @@ export async function more(root, q, ctx) {
       <a href="#/cash">${icon('cash')}Касса<span class="chev">${icon('chevron', 18)}</span></a>
       <a href="#/stock">${icon('box')}Склад<span class="chev">${icon('chevron', 18)}</span></a>
       <a href="#/staff">${icon('users')}Сотрудники<span class="chev">${icon('chevron', 18)}</span></a>
-      <a href="#/menu">${icon('menu')}Меню и ABC<span class="chev">${icon('chevron', 18)}</span></a>
-      <a href="#/shifts">${icon('clock')}Явки<span class="chev">${icon('chevron', 18)}</span></a>
     </div>
     ${me.user.admin ? `<h2 class="section-title">Управление</h2>
     <div class="menu-list"><a href="#/access">${icon('users')}Доступ: директор и управляющие<span class="chev">${icon('chevron', 18)}</span></a></div>` : ''}

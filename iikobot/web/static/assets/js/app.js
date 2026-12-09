@@ -43,14 +43,29 @@ function route() {
 // ---------------------------------------------------------------- вход
 async function boot() {
   initTelegram(() => history.length > 1 ? history.back() : (location.hash = '#/'));
-  try { state.config = await api('/api/config'); } catch (e) { app.innerHTML = loginShell(`<p class="error">Сервер недоступен: ${esc(e.message)}</p>`); return; }
+  // без сети: открываем с сохранённым профилем — экраны покажут последние данные с пометкой «нет связи»
+  const saved = (() => { try { return JSON.parse(localStorage.getItem('iikobot.boot') || 'null'); } catch { return null; } })();
+  try { state.config = await api('/api/config'); } catch (e) {
+    if (e.status === 0 && saved && state.token) { state.config = saved.config; state.me = saved.me; toast('Нет связи — показываю сохранённые данные'); shell(); return; }
+    return offline(e.message);
+  }
   if (inTelegram && !state.token) {
     try { const r = await api('/api/auth/telegram', { init_data: tg.initData }); setToken(r.token); }
     catch (e) { app.innerHTML = loginShell(`<p>${esc(e.message)}</p>`); return; }
   }
   if (!state.token) return login();
-  try { state.me = await api('/api/me'); } catch (e) { if (e.status === 401 || e.status === 403) return login(e.status === 403 ? e.message : ''); app.innerHTML = loginShell(`<p class="error">${esc(e.message)}</p>`); return; }
+  try { state.me = await api('/api/me'); } catch (e) {
+    if (e.status === 401 || e.status === 403) return login(e.status === 403 ? e.message : '');
+    if (e.status === 0 && saved) { state.me = saved.me; toast('Нет связи — показываю сохранённые данные'); shell(); return; }
+    return offline(e.message);
+  }
+  try { localStorage.setItem('iikobot.boot', JSON.stringify({ config: state.config, me: state.me })); } catch { /* */ }
   shell();
+}
+function offline(msg) {
+  app.innerHTML = loginShell(`<p class="error">Сервер недоступен: ${esc(msg)}</p><button class="btn primary block" id="retry">${icon('refresh', 18)}Повторить</button>`);
+  document.getElementById('retry').addEventListener('click', () => boot());
+  window.addEventListener('online', () => boot(), { once: true });
 }
 window.addEventListener('iikobot:logout', () => { state.me = null; login(); });
 
@@ -67,7 +82,7 @@ function login(msg = '') {
     ${msg ? `<div class="notice">${esc(msg)}</div>` : ''}
     <div class="actions" style="display:grid;gap:10px">
       ${c.bot ? `<button class="btn primary block" id="tg">${icon('plane', 18)}Войти через Telegram</button>` : ''}
-      ${c.dev_login ? `<button class="btn block" id="dev">Демо-вход на этом компьютере</button>` : ''}
+      ${c.dev_login ? `<button class="btn block" id="dev">Демо-вход</button>` : ''}
     </div>
     <p class="hint" id="hint">${c.bot ? 'Откроется бот — нажмите «Start», и вход подтвердится здесь.' : c.dev_login ? 'Бот не запущен: доступен демо-вход.' : 'Откройте приложение из бота кнопкой «Приложение» или командой /app.'}</p>
     ${c.demo ? '<p class="demo-badge" style="justify-self:start">Демо-режим: данные выдуманные</p>' : ''}`);
@@ -135,7 +150,8 @@ async function render() {
   document.querySelectorAll('[data-t]').forEach((a) => (a.dataset.t === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   backButton(!ROOT_TABS.includes(name));
   document.getElementById('scope-label').textContent = scopeLabel();
-  document.getElementById('scope').hidden = allDeps().length < 2 && name !== 'overview' && !needsPeriod;
+  // на «Ассистенте», «Ещё» и «Доступе» выбор ресторана ни на что не влияет — не показываем
+  document.getElementById('scope').hidden = ['assistant', 'more', 'access'].includes(name) || (allDeps().length < 2 && name !== 'overview' && !needsPeriod);
   periodBar(needsPeriod);
   if (typeof cleanup === 'function') cleanup();
   const el = document.getElementById('view');
@@ -147,9 +163,10 @@ window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); }
 function periodBar(show) {
   const el = document.getElementById('period');
   if (!show) { el.innerHTML = ''; return; }
-  const p = state.period, r = range();
+  const p = state.period, r = range(), today = range({ preset: 'today' }).to;
   el.innerHTML = `<div class="period"><div class="seg" role="group" aria-label="Период">${PRESETS.map(([k, t]) => `<button data-p="${k}" aria-pressed="${p.preset === k}">${t}</button>`).join('')}</div>
-    ${p.preset === 'custom' ? `<div class="date-inputs"><input type="date" id="d1" value="${r.from}" aria-label="С"> – <input type="date" id="d2" value="${r.to}" aria-label="По"></div>` : `<span class="period-dates">${esc(fmtRange(r))}</span>`}</div>`;
+    ${p.preset === 'custom' ? `<div class="date-inputs"><input type="date" id="d1" value="${r.from}" max="${today}" aria-label="С"> – <input type="date" id="d2" value="${r.to}" max="${today}" aria-label="По"></div>` : `<span class="period-dates">${esc(fmtRange(r))}</span>`}</div>`;
+  el.querySelector('[aria-pressed="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   el.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => {
     const k = b.dataset.p;
     if (k === 'custom') { const cr = range(); state.period = { preset: 'custom', from: cr.from, to: cr.to }; }
@@ -158,9 +175,11 @@ function periodBar(show) {
   }));
   const apply = () => {
     const a = document.getElementById('d1').value, b = document.getElementById('d2').value;
+    const back = (msg) => { toast(msg); document.getElementById('d1').value = r.from; document.getElementById('d2').value = r.to; };
     if (!a || !b) return;
-    if (parseISO(a) > parseISO(b)) { toast('Начало периода позже конца'); return; }
-    if ((parseISO(b) - parseISO(a)) / 864e5 > 366) { toast('Период больше года — выберите короче'); return; }
+    if (b > today || a > today) return back('Будущие даты выбрать нельзя — данных ещё нет');
+    if (parseISO(a) > parseISO(b)) return back('Начало периода позже конца');
+    if ((parseISO(b) - parseISO(a)) / 864e5 > 366) return back('Период больше года — выберите короче');
     state.period = { preset: 'custom', from: a, to: b }; persist(); render();
   };
   el.querySelector('#d1')?.addEventListener('change', apply);
@@ -174,7 +193,7 @@ function openScope() {
     if (all.length > 1) opts.push([all, state.me.org.chain || 'Вся сеть', all.join(', ')]);
     for (const d of all) opts.push([[d], d, d === state.me.org.restaurant ? 'Мой ресторан' : '']);
     body.innerHTML = opts.map(([v, t, s], i) => `<button class="opt" data-i="${i}"><span>${esc(t)}${s ? `<small>${esc(s)}</small>` : ''}</span>${JSON.stringify(v) === JSON.stringify(cur) ? `<span class="tick">${icon('check', 20)}</span>` : ''}</button>`).join('')
-      + '<p class="hint" style="font-size:13px;color:var(--muted);margin-top:10px">Другие рестораны группы недоступны — так настроено в org.toml.</p>';
+      + '<p class="hint" style="font-size:13px;color:var(--muted);margin-top:10px">Здесь только рестораны, к которым у вас есть доступ.</p>';
     body.querySelectorAll('.opt').forEach((b) => b.addEventListener('click', () => { state.deps = opts[+b.dataset.i][0]; persist(); haptic('select'); close(); render(); }));
   });
 }

@@ -597,15 +597,19 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
     used: set[str] = {"Сводка"}
     for sec_title, data in sections:
         period = " — ".join(str(human_value(x.strip())) for x in str(data.get("период", "")).split("—"))
-        summary.append([sec_title, period, data.get("source", "")])
+        summary.append([sec_title, period])
         tables = [(n, rows) for n, rows in result_tables(data) if n != "параметры" and rows]
+        first_list = True
         # «плоские» показатели (итого и т.п.) — на лист «Сводка», списки — на свои листы
         for name, rows in tables:
             if set(rows[0]) == {"показатель", "значение"}:
                 for r in rows:
                     summary.append(["", f"{human_header(name)}: {human_header(r['показатель']).lower()}", human_value(r["значение"])])
                 continue
-            sheet_name = f"{sec_title[:20]} {name.replace('_', ' ')}"[:31]
+            # первая таблица раздела — лист с названием раздела, остальные — «Раздел — таблица»
+            sheet_name = (sec_title if first_list else f"{sec_title[:14]} — {human_header(name)}")[:31]
+            sheet_name = re.sub(r"[\[\]:*?/\\]", " ", sheet_name).strip()
+            first_list = False
             base, n = sheet_name, 2
             while sheet_name in used:
                 sheet_name = f"{base[:28]} {n}"
@@ -629,6 +633,8 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
                         cell.number_format = "DD.MM.YYYY HH:MM"
                     elif isinstance(cell.value, date):
                         cell.number_format = "DD.MM.YYYY"
+                    elif isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                        cell.number_format = "#,##0" if float(cell.value).is_integer() else "#,##0.0#"
             ws.freeze_panes = "A2"
             for i, c in enumerate(cols, 1):
                 width = max(len(human_header(c)), *(len(str(r.get(c) or "")) for r in rows[:200]))
@@ -636,7 +642,7 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
         summary.append([])
     summary.column_dimensions["A"].width = 28
     summary.column_dimensions["B"].width = 48
-    summary.column_dimensions["C"].width = 40
+    summary.column_dimensions["C"].width = 20
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

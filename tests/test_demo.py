@@ -129,3 +129,23 @@ async def test_empty_answers_from_iiko_are_handled(server):
             assert not err, f"{name}: {text}"
     finally:
         await iiko.close()
+
+
+async def test_employees_filtered_by_chosen_restaurant(server):
+    iiko = IikoClient(server.url, "demo", "demo")
+    ctx = ToolContext(iiko=iiko, org=ORG, store=ResultStore())
+    try:
+        both = json.loads((await run_tool(ctx, "list_employees", {"departments": ["Ресторан А", "Ресторан Б"]}))[0])
+        only_b = json.loads((await run_tool(ctx, "list_employees", {"departments": ["Ресторан Б"]}))[0])
+        assert 0 < only_b["всего"] < both["всего"]
+        assert all(not e["подразделения"] or "Ресторан Б" in e["подразделения"] for e in only_b["сотрудники"])
+        text, err = await run_tool(ctx, "list_employees", {"departments": [OTHER_DEP]})
+        assert err
+    finally:
+        await iiko.close()
+
+
+def test_excel_headers_are_human():
+    from iikobot.outputs import human_header
+    assert human_header("итого.выручка_со_скидкой") == "Итого: выручка"
+    assert human_header("доля_выручки_%") == "Доля выручки, %"

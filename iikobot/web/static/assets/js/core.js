@@ -40,7 +40,7 @@ export async function api(path, body, { method } = {}) {
 
 export function setToken(t) { state.token = t; localStorage.setItem('iikobot.token', t); }
 export function logout(reload = true) {
-  state.token = ''; localStorage.removeItem('iikobot.token'); dataCache.clear();
+  state.token = ''; localStorage.removeItem('iikobot.token'); localStorage.removeItem('iikobot.boot'); dataCache.clear();
   if (reload) location.hash = '#/'; window.dispatchEvent(new Event('iikobot:logout'));
 }
 
@@ -232,14 +232,18 @@ export function toast(text, kind) {
 export function sheet(title, render) {
   const back = document.createElement('div'); back.className = 'sheet-backdrop';
   const el = document.createElement('div'); el.className = 'sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', title);
-  el.innerHTML = `<div class="grab"></div><h2>${esc(title)}</h2><div class="sheet-body"></div>`;
+  el.innerHTML = `<div class="grab"></div><div class="sheet-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn sheet-x" aria-label="Закрыть">${icon('x', 20)}</button></div><div class="sheet-body"></div>`;
   document.body.append(back, el);
-  const close = () => { el.classList.remove('open'); back.classList.remove('open'); setTimeout(() => { el.remove(); back.remove(); }, 260); document.removeEventListener('keydown', onKey); };
+  document.documentElement.classList.add('sheet-open');          // страница под листом не прокручивается
+  const close = () => { el.classList.remove('open'); back.classList.remove('open'); document.documentElement.classList.remove('sheet-open'); setTimeout(() => { el.remove(); back.remove(); }, 260); document.removeEventListener('keydown', onKey); removeEventListener('hashchange', close); };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
+  addEventListener('hashchange', close);                         // ушли на другой экран — шторку закрываем
   back.addEventListener('click', close);
+  el.querySelector('.sheet-x').addEventListener('click', close);
   render(el.querySelector('.sheet-body'), close);
-  requestAnimationFrame(() => { el.classList.add('open'); back.classList.add('open'); el.querySelector('button, input')?.focus({ preventScroll: true }); });
+  requestAnimationFrame(() => { el.classList.add('open'); back.classList.add('open'); // на телефоне не открываем клавиатуру сами — сначала человек видит всю форму
+    if (!matchMedia('(pointer: coarse)').matches) el.querySelector('.sheet-body button, .sheet-body input')?.focus({ preventScroll: true }); });
   return close;
 }
 

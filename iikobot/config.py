@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,6 +70,14 @@ class OrgConfig:
         return "\n".join(lines)
 
 
+def _use_report_tz() -> None:
+    """«Сейчас» и «сегодня» — по REPORT_TZ (Алматы), даже если контейнер запущен без TZ (иначе время в UTC)."""
+    tz = os.getenv("REPORT_TZ")
+    if tz and not os.getenv("TZ") and hasattr(time, "tzset"):
+        os.environ["TZ"] = tz
+        time.tzset()
+
+
 @dataclass
 class Settings:
     iiko_url: str
@@ -84,6 +93,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv(os.getenv("ENV_FILE", Path.cwd() / ".env"))
+        _use_report_tz()
         allowed = {
             int(x) for x in os.getenv("TELEGRAM_ALLOWED_USERS", "").replace(" ", "").split(",") if x
         }

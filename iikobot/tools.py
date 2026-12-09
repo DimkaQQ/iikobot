@@ -323,7 +323,7 @@ async def sales_breakdown(ctx: ToolContext, args: dict) -> dict:
         result["сравнение_с"] = f"{p1} — {p2}"
         result["итого_прошлый_период"] = _metrics(prev_tot, order_level)
     if not order_level:
-        result["примечание_чеки"] = "«чеков» в строке = число чеков, где была эта позиция"
+        result["примечание_чеки"] = "«Чеков» в строке — число чеков, где была эта позиция"
     if missing:
         result["примечание"] = f"На этом сервере iiko нет полей: {', '.join(missing)}"
     return result
@@ -537,6 +537,8 @@ async def list_employees(ctx: ToolContext, args: dict) -> dict:
     role_names = {r.get("code"): r.get("name") for r in roles}
     dep_code_to_name = {d.get("code"): d.get("name") for d in deps if d.get("code")}
     allowed = set(ctx.org.allowed_departments)
+    if args.get("departments"):
+        allowed = set(resolve_departments(ctx, args.get("departments")))
     q = (args.get("search") or "").lower()
     role_q = (args.get("role") or "").lower()
     out = []
@@ -784,12 +786,14 @@ async def employee_attendance(ctx: ToolContext, args: dict) -> dict:
         "source": "iiko: employees/attendance (явки) + employees + roles",
         "период": f"{d1} — {d2}",
         "подразделения": [d.get("name") for d in deps],
-        "примечание": "Явки, пересекающие период (так отдаёт iiko). «начислено» — по данным iiko, у сотрудников "
-                      "на окладе/по расписанию iiko его не отдаёт",
+        "примечание": "Явки, пересекающие период (так отдаёт iiko). Начисления — по данным iiko; у сотрудников "
+                      "на окладе или по расписанию iiko их не отдаёт",
         "итого": {"сотрудников": len(summary), "смен": len(rows), "часов": _r(sum(x["часов"] for x in summary)),
                   "начислено": _r(sum(x["начислено"] for x in summary))},
         "по_сотрудникам": summary[:100],
-        "явки": rows[:60],
+        # открытые смены — первыми, чтобы «кто сейчас на смене» не терялся за лимитом
+        "явки": sorted(sorted(rows, key=lambda x: str(x["начало"] or ""), reverse=True),
+                      key=lambda x: not str(x["конец"]).startswith("на смене"))[:60],
         FULL_KEY: {"по_сотрудникам": summary, "явки": rows},
     }
 
@@ -1035,6 +1039,7 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
             "search": {"type": "string", "description": "Часть ФИО"},
             "role": {"type": "string", "description": "Часть названия или код должности"},
             "include_deleted": {"type": "boolean", "description": "Включить уволенных/удалённых"},
+            **_DEPTS,
         }},
     }, list_employees),
     ({

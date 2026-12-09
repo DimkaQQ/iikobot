@@ -158,7 +158,9 @@ def clean_spec(spec: dict[str, Any]) -> dict[str, Any]:
 def describe_spec(spec: dict[str, Any]) -> str:
     """«Официант → Блюдо: выручка, чеков, ср. чек · прошлая неделя»."""
     rows = " → ".join(DIMENSIONS.get(r, r) for r in spec.get("rows") or [])
-    ms = ", ".join(METRICS[m][0].lower() for m in spec.get("metrics") or [] if m in METRICS)
+    # «количество, шт» → «количество»: иначе запятые единиц путаются с запятыми между показателями
+    ms = ", ".join(re.sub(r",\s*(шт|%|₸|руб)\.?$", "", METRICS[m][0]).lower()
+                   for m in spec.get("metrics") or [] if m in METRICS)
     out = f"{rows}: {ms} · {PERIODS.get(spec.get('period', ''), '').lower()}"
     f = spec.get("filters") or {}
     extra = [", ".join(f["departments"])] if f.get("departments") else []
