@@ -59,3 +59,24 @@ async def test_ask_assistant_skips_router(monkeypatch, tmp_path):
         await sv.close()
     assert ans.text.startswith("Неделя ровная") and ans.kind == "smart"
     assert all(c.get("agent") for c in fake.calls)       # маршрутизатор не спрашивали
+
+
+async def test_report_text_one_call_and_number_check(monkeypatch, tmp_path):
+    from iikobot.config import Settings
+    from iikobot.services import Services
+    from tests.test_quick import ORG, Fake
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("DB_ENABLED", "false")
+    monkeypatch.chdir(tmp_path)
+    sv = Services(Settings("", "", "", True, "claude-opus-5-5", "", {1}, ORG, demo=True))
+    secs = [("Итоги", {"итого": {"выручка_со_скидкой": 9983865, "чеков": 702}, "__full__": {"x": [1]}})]
+    good = Fake(comments=["Выручка 9,98 млн ₽ при 702 чеках."])
+    sv.assistant.client = good
+    ans = await sv.report_text("Отчёт", secs)
+    assert len(good.calls) == 1 and "702" in ans.text and "⚠️" not in ans.text and "₽" not in ans.text
+    assert "__full__" not in good.calls[0]["messages"][0]["content"]
+    bad = Fake(comments=["Выручка выросла на 123 456.", "Выручка 9 983 865 ₸."])
+    sv.assistant.client = bad
+    ans = await sv.report_text("Отчёт", secs)
+    assert len(bad.calls) == 2 and ans.text == "Выручка 9 983 865 ₸."
+    await sv.close()

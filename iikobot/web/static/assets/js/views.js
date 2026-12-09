@@ -588,8 +588,8 @@ export async function reports(root, q) {
       const b = e.currentTarget, was = b.innerHTML; b.disabled = true; b.innerHTML = '<span class="spin"></span>Пишу…';
       const box = out.querySelector('#ai'); box.hidden = false; out.querySelector('#ai-text').innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
       try {
-        // smart: сразу ассистенту — это просьба написать текст, а не собрать ещё один готовый отчёт
-        const res = await api('/api/chat', { thread: 'report', fresh: true, smart: true, text: `Подготовь текст отчёта для руководителя сети: ${scopeLabel()} (${deps().join(', ')}), период ${r.from} — ${r.to}. Разделы: ${done.map((x) => x.title).join(', ')}. Коротко, обычным текстом для мессенджера: главное, что выросло/упало и почему по данным, что требует внимания. Без таблиц, графиков и markdown.` });
+        // текст пишется по уже собранным цифрам отчёта — одним запросом, за секунды
+        const res = await api('/api/report/text', { title, sections: secs });
         out.querySelector('#ai-text').textContent = res.text;
         out.querySelector('#ai-copy').hidden = false;
       } catch (er) { out.querySelector('#ai-text').textContent = er.message; } finally { b.disabled = false; b.innerHTML = was; }

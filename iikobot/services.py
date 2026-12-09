@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
+import re
 import logging
 import os
 import secrets
@@ -18,14 +20,43 @@ from .assistant import Answer, Assistant, Conversation
 from .config import Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, human_header, human_value, result_tables
-from .quick import Chat, Clarify, QuickAnswers, Route
+from .quick import Chat, Clarify, QuickAnswers, Route, _facts_numbers, _numbers_written, fix_currency
 from .reports import PARTS, ReportBook, due, period_dates, pivot_text, run_pivot
-from .tools import Attachment, ResultStore, ToolContext
+from .tools import FULL_KEY, Attachment, ResultStore, ToolContext
 from .speech import Transcriber
 from .feedback import FeedbackLog
-from .usage import UsageLog
+from .usage import UsageLog, cost_usd
 
 log = logging.getLogger("iikobot")
+
+REPORT_TEXT_SYSTEM = """Ты — аналитик сети ресторанов. По данным уже собранного отчёта из iiko напиши текст для руководителя сети — его перешлют в мессенджер.
+Формат (обычный текст, без markdown, без *, #, таблиц):
+1) Одна строка-итог: главное за период.
+2) «Главное:» — 3–5 пунктов «• »: что выросло или упало и насколько, за счёт чего (чеки, средний чек, группы, блюда, официанты, часы) — если это видно в данных.
+3) «Требует внимания:» — 1–3 пункта «• » (касса, удаления, склад, фудкост, слабые позиции), только если есть в данных.
+Правила: только цифры, которые есть в данных, — переписывай их, а не считай новые; округляй как в данных («9,98 млн ₸» можно); деньги — в валюте из строки «Валюта»; имена и названия — как в данных; не выдумывай причин, которых не видно в цифрах; по-русски, деловым языком, коротко (до 1200 знаков)."""
+
+
+def _compact(v: Any, rows: int = 12, depth: int = 0) -> Any:
+    """Результат отчёта — коротко для модели: без служебных ключей, длинные таблицы — первые строки."""
+    if isinstance(v, dict):
+        return {k: _compact(x, rows, depth + 1) for k, x in v.items()
+                if k not in (FULL_KEY, "source", "result_id", "параметры", "id", "примечание") and not k.endswith("Codes")}
+    if isinstance(v, list):
+        return [_compact(x, rows, depth + 1) for x in v[:rows]] + ([f"… ещё {len(v) - rows}"] if len(v) > rows else [])
+    return v
+
+
+def unknown_numbers(text: str, data: Any) -> list[str]:
+    """Числа из текста, которых нет в данных (с учётом округления) — признак, что модель посчитала или выдумала."""
+    known, out = _facts_numbers(data), []
+    for n, tol in _numbers_written(text):
+        if n < 10 and float(n).is_integer():
+            continue
+        if not any(abs(n - k) <= max(0.051, tol, abs(k) * 0.005) for k in known):
+            out.append(f"{n:g}")
+    return out
+
 
 def friendly_error(e: BaseException) -> str:
     """Ошибку — человеческими словами; подробности остаются в логе сервера."""
@@ -292,6 +323,36 @@ class Services:
             a.attachments += b.attachments
             a.cost += b.cost
         return a
+
+    async def report_text(self, title: str, sections: list[tuple[str, dict]], user: Any = None) -> Answer:
+        """«Текст для руководителя» по уже собранному отчёту: один запрос к модели с готовыми цифрами
+        (секунды, а не полминуты, как у ассистента, который заново запрашивает iiko)."""
+        model = os.getenv("REPORT_TEXT_MODEL", "claude-sonnet-5-5")
+        data = {t: _compact(d) for t, d in sections}
+        prompt = (f"Отчёт: {title}\nВалюта: {self.s.org.currency}\n\n"
+                  + json.dumps(data, ensure_ascii=False, default=str)[:60000])
+        extra = {"thinking": {"type": "disabled"}} if model.startswith("claude-haiku") else {}
+        messages = [{"role": "user", "content": prompt}]
+        cost, text = 0.0, ""
+        for attempt in range(2):
+            resp = await self.assistant.client.messages.create(
+                model=model, max_tokens=1500, system=REPORT_TEXT_SYSTEM, messages=messages,
+                output_config={"effort": "low"}, **extra)
+            cost += cost_usd(getattr(resp, "model", model) or model, getattr(resp, "usage", None))
+            text = " ".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+            text = re.sub(r"[*#`]", "", text)
+            bad = unknown_numbers(text, [data, title])
+            if not bad or attempt:
+                break
+            # одна попытка исправить: модель посчитала свои числа — просим оставить только данные
+            messages += [{"role": "assistant", "content": text},
+                         {"role": "user", "content": "Этих чисел нет в данных: " + ", ".join(bad[:10])
+                          + ". Перепиши текст, используя только числа из данных (их можно округлять)."}]
+        if unknown_numbers(text, [data, title]):
+            log.warning("в тексте для руководителя числа не из отчёта: %s", text)
+            text += "\n\n⚠️ Часть цифр посчитана ИИ — сверьте с таблицами отчёта."
+        self.usage.record(str(user if user is not None else "web"), "quick", cost, model, "текст для руководителя: " + title)
+        return Answer(fix_currency(text, self.s.org.currency), [], kind="quick", cost=cost)
 
     async def ask_assistant(self, key: Any, question: str, user: Any = None) -> Answer:
         """Сразу полному ассистенту, без маршрутизатора: например, «напиши текст для руководителя» по уже

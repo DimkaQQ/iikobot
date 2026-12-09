@@ -174,6 +174,7 @@ class WebApp:
         r.add_post("/api/voice", self.voice)
         r.add_post("/api/action/{id}", self.action)
         r.add_post("/api/export/xlsx", self.export_xlsx)
+        r.add_post("/api/report/text", self.report_text)
         r.add_post("/api/export/sheets", self.export_sheets)
         r.add_post("/api/export/telegram", self.export_telegram)
         r.add_get("/api/files/{fid}", self.file)
@@ -412,6 +413,12 @@ class WebApp:
     def _fname(self, title: str) -> str:
         safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in title).strip() or "report"
         return f"{safe} {date.today():%d.%m.%Y}.xlsx"
+
+    async def report_text(self, request: web.Request) -> web.Response:
+        u = self.user(request)
+        title, secs = self._sections(u, await request.json())
+        ans = await self.svc.report_text(title, secs, u.id)
+        return web.json_response({"text": ans.text})
 
     async def export_xlsx(self, request: web.Request) -> web.Response:
         u = self.user(request)

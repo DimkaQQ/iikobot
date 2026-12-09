@@ -558,12 +558,12 @@ def _facts_numbers(facts: Any) -> set[float]:
     return vals
 
 
-_OTHER_MONEY = re.compile(r"(?<=\d)\s*(?:₽|руб(?:лей|ля|ль)?|₸|тенге|тг)(?=\s|$|[,;:)!?.])", re.I)
+_OTHER_MONEY = re.compile(r"(\d|\b(?:млн|млрд|тыс)\.?)\s*(?:₽|руб(?:лей|ля|ль)?\.?|₸|тенге|тг)(?=\s|$|[,;:)!?.])", re.I)
 
 
 def fix_currency(text: str, cur: str) -> str:
     """Модель по привычке может написать «₽» или «руб.» — заменяем на валюту из настроек."""
-    return _OTHER_MONEY.sub(" " + cur, text)
+    return _OTHER_MONEY.sub(lambda m: f"{m.group(1)} {cur}", text)
 
 
 _NUM_UNIT = re.compile(r"\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?(?:\s*(млн|миллион\w*|млрд|тыс\w*))?", re.I)

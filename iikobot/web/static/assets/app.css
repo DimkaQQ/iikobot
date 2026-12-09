@@ -341,7 +341,8 @@ td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.
 .steps li { display: flex; gap: 8px; align-items: center; color: var(--muted); }
 .steps li.done { color: var(--ink); }
 .steps li.fail { color: var(--negative); }
-.report-sec + .report-sec { margin-top: var(--gap); }
+/* панели отчёта (текст для руководителя и разделы) — всегда с зазором */
+.report-actions ~ .panel { margin-bottom: var(--gap); }
 .report-actions { margin: 0 0 var(--gap); }
 /* на телефоне — ровная сетка 2×N, «Текст для руководителя» во всю ширину */
 @media (max-width: 719px) {
