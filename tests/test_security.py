@@ -1,0 +1,152 @@
+"""Защита: сессии и демо-вход, роли и сырой API iiko, лимиты на ИИ, перегрузка, заголовки, Excel."""
+import io
+import json
+import time
+
+import pytest
+from openpyxl import load_workbook
+
+from iikobot.access import NO_ACCESS, org_for
+from iikobot.limits import RateLimit
+from iikobot.services import build_xlsx
+from iikobot.tools import ResultStore, ToolContext, ToolInputError, call_tool
+from iikobot.usage import UsageLog
+from tests.test_web import ORG, client, login  # noqa: F401 — фикстура веб-приложения
+
+
+@pytest.fixture(autouse=True)
+def _files(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACCESS_PATH", str(tmp_path / "access.json"))
+    monkeypatch.setenv("REPORTS_PATH", str(tmp_path / "reports.json"))
+    monkeypatch.setenv("DB_ENABLED", "false")
+
+
+async def demo_login(c):
+    r = await c.post("/api/auth/dev")
+    assert r.status == 200
+    return {"Authorization": "Bearer " + (await r.json())["token"]}
+
+
+async def test_demo_session_dies_when_server_goes_live(client):
+    demo = await demo_login(client)
+    real = await login(client)
+    assert (await client.get("/api/me", headers=demo)).status == 200
+    client.web.s.demo = False                    # переключили на настоящий iiko
+    assert (await client.get("/api/me", headers=demo)).status == 401
+    # и обычная сессия из демо-режима тоже: данные другие — вход заново
+    assert (await client.get("/api/me", headers=real)).status == 401
+    assert (await client.post("/api/auth/dev")).status == 403
+
+
+async def test_demo_login_cannot_grant_access(client):
+    h = await demo_login(client)
+    for path, body in (("/api/access/members", {"id": "555", "role": "director"}),
+                       ("/api/access/invites", {"role": "director"})):
+        r = await client.post(path, json=body, headers=h)
+        assert r.status == 403, path
+    assert client.svc.access.get(555) is None and not client.svc.access.pending_invites()
+    lst = await (await client.get("/api/access", headers=h)).json()
+    assert lst["readonly"] and lst["members"] == [] and lst["invites"] == []   # чужие id не видны
+
+
+async def test_demo_visitors_do_not_share_chat(client):
+    a, b = await demo_login(client), await demo_login(client)
+    ua, ub = client.web.verify(a["Authorization"][7:]), client.web.verify(b["Authorization"][7:])
+    assert client.web._conv_key(ua) != client.web._conv_key(ub)
+    # но лимит на ИИ у всех демо-посетителей общий
+    assert client.svc._user(client.web._conv_key(ua), None) == client.svc._user(client.web._conv_key(ub), None) == "0"
+
+
+async def test_manager_has_no_raw_iiko_api(client):
+    mgr = org_for(ORG, "manager", ["Ресторан Б"])
+    ctx = ToolContext(iiko=client.svc.iiko, org=mgr, store=ResultStore())
+    with pytest.raises(ToolInputError, match="только директору"):
+        await call_tool(ctx, "iiko_api_call", {"endpoint_id": "employees_list"})
+    struct = await call_tool(ctx, "get_org_structure", {})
+    names = {d.get("name") for d in struct["подразделения_в_iiko"] if d.get("type") == "DEPARTMENT"}
+    assert names == {"Ресторан Б"}
+    assert org_for(ORG, "director").raw_api
+
+
+def test_manager_without_restaurants_sees_nothing():
+    m = org_for(ORG, "manager", [])
+    assert m.allowed_departments == [NO_ACCESS] and m.restaurant == "" and not m.raw_api
+
+
+async def test_manager_cannot_confirm_iiko_changes(client):
+    client.svc.access.save(444, "Олег", "manager", ["Ресторан А"], client.svc.all_departments())
+    client.svc.writes.writers = {444}
+    assert not client.svc.can_write(444)
+
+
+async def test_rate_limit_and_body_size(client):
+    h = await login(client)
+    client.web.limits["expensive"] = RateLimit(2)
+
+    async def ask(key, text):
+        from iikobot.assistant import Answer
+        return Answer("ок", [])
+    client.svc.ask = ask
+    codes = [(await client.post("/api/chat", json={"text": "привет"}, headers=h)).status for _ in range(3)]
+    assert codes == [200, 200, 429]
+    big = {"text": "x" * 600_000}
+    assert (await client.post("/api/data/sales_summary", json=big, headers=h)).status == 413
+    client.web.limits["expensive"] = RateLimit(50)
+    r = await client.post("/api/chat", json={"text": "я" * 3000}, headers=h)
+    assert r.status == 400 and "длинный" in (await r.json())["error"]
+
+
+async def test_login_link_flood_is_limited(client):
+    codes = [(await client.post("/api/auth/link")).status for _ in range(25)]
+    assert 429 in codes and codes[0] == 200
+
+
+def test_client_ip_uses_proxy_address_not_client_header():
+    from types import SimpleNamespace
+
+    from iikobot.web.server import WebApp
+    req = SimpleNamespace(remote="172.18.0.1", headers={"X-Forwarded-For": "6.6.6.6, 5.5.5.5"})
+    assert WebApp.client_ip(req) == "5.5.5.5"                    # последний — тот, что дописал наш прокси
+    req = SimpleNamespace(remote="8.8.8.8", headers={"X-Forwarded-For": "1.1.1.1"})
+    assert WebApp.client_ip(req) == "8.8.8.8"                    # не через прокси — заголовку не верим
+
+
+async def test_security_headers(client):
+    r = await client.get("/")
+    csp = r.headers["Content-Security-Policy"]
+    assert "script-src 'self' https://telegram.org 'sha256-" in csp and "unsafe-eval" not in csp
+    assert "frame-ancestors 'self' https://web.telegram.org" in csp
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    r = await client.get("/api/config", headers={"X-Forwarded-Proto": "https"})
+    assert "max-age" in r.headers["Strict-Transport-Security"]
+
+
+def test_excel_never_runs_formulas_from_iiko():
+    data = {"период": "2026-12-01 — 2026-12-02",
+            "строки": [{"dish": '=HYPERLINK("http://evil","x")', "выручка_со_скидкой": 10}]}
+    wb = load_workbook(io.BytesIO(build_xlsx("=1+1", [("Блюда", data)])))
+    cells = [c for ws in wb.worksheets for row in ws.iter_rows() for c in row
+             if isinstance(c.value, str) and c.value.startswith("=")]
+    assert cells and all(c.data_type == "s" for c in cells)
+
+
+def test_ai_budget_and_limits_survive_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_DAILY_LIMIT", "2")
+    monkeypatch.setenv("AI_DAILY_BUDGET_USD", "1")
+    path = tmp_path / "usage.jsonl"
+    u = UsageLog(path)
+    u.record("7", "smart", 0.1)
+    assert u.smart_left("7") == 1
+    u2 = UsageLog(path)                                   # перезапуск: счётчики из журнала
+    assert u2.smart_left("7") == 1
+    u2.record("8", "quick", 0.95)
+    assert u2.over_budget() and u2.smart_left("9") == 0   # потолок трат — стоп для всех
+    path.write_text(json.dumps({"ts": int(time.time()) - 3 * 86400, "user": "7", "kind": "smart", "cost": 5}) + "\n")
+    assert UsageLog(path).smart_left("7") == 2            # вчерашнее не считается
+
+
+async def test_report_text_respects_ai_limit(client):
+    client.svc.usage.daily_limit = 1
+    client.svc.usage._smart["111"] = 1
+    with pytest.raises(ValueError, match="лимит"):
+        await client.svc.report_text("Отчёт", [("Итоги", {"итого": {"выручка": 1}})], 111)

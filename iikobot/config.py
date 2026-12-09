@@ -21,6 +21,9 @@ class OrgConfig:
     allowed_departments: list[str] = field(default_factory=list)
     upsell_groups: list[str] = field(default_factory=list)
     currency: str = "₸"
+    # прямые запросы к любому методу API iiko (iiko_api_call): только при доступе ко всей сети —
+    # у управляющего выключено, иначе через них можно увидеть чужой ресторан (зарплаты, смены и т.п.)
+    raw_api: bool = True
 
     @classmethod
     def load(cls, path: str | Path) -> "OrgConfig":

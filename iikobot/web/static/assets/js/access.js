@@ -29,6 +29,7 @@ export async function access(root) {
   const draw = () => {
     const many = A.departments.length > 1;
     root.innerHTML = `<header class="page-head"><h1>Доступ</h1><p class="finding">Директор видит все рестораны и управляет доступом. Управляющий — только свои рестораны.</p></header>
+      ${A.readonly ? '<p class="notice">Демо-вход: экран показан для примера — приглашать и менять доступ можно только после входа через Telegram. Список людей скрыт.</p>' : ''}
       <section class="panel access-invite">
         <div class="panel-head"><h2>Пригласить</h2></div>
         ${roleSeg('inv-role', inv.role)}

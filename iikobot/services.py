@@ -171,6 +171,11 @@ class Services:
             return org_for(self.s.org, m.role, m.restaurants)
         return org_for(self.s.org, "director") if user in self.admins() else self.s.org
 
+    def can_write(self, user: int) -> bool:
+        """Подтверждать изменения в iiko: только тот, кому это разрешено, и не управляющий (у него — один ресторан)."""
+        return (self.allowed(user) and self.role(user) != "manager"
+                and self.writes.can_confirm(user, self.s.telegram_allowed_users))
+
     def act_as(self, user: int | None) -> None:
         """Дальше в этом запросе/сообщении всё считается с правами этого человека."""
         use_org(self.org_for(user))
@@ -233,7 +238,8 @@ class Services:
     @staticmethod
     def _user(key: Any, user: Any) -> str:
         if user is None:   # web:<id>[:thread] → <id>; в Telegram ключ = id чата
-            user = str(key).split(":")[1] if str(key).startswith("web:") else key
+            # web:<id>[~демо-сессия][:thread] → <id>: лимит у всех демо-посетителей общий
+            user = str(key).split(":")[1].split("~")[0] if str(key).startswith("web:") else key
         return str(user)
 
     async def _route(self, question: str, prev: Any) -> tuple[Any, float]:
@@ -363,6 +369,9 @@ class Services:
     async def report_text(self, title: str, sections: list[tuple[str, dict]], user: Any = None) -> Answer:
         """«Текст для руководителя» по уже собранному отчёту: один запрос к модели с готовыми цифрами
         (секунды, а не полминуты, как у ассистента, который заново запрашивает iiko)."""
+        who = str(user if user is not None else "web")
+        if self.usage.smart_left(who) == 0:
+            raise ValueError("На сегодня лимит запросов к ИИ исчерпан. Таблицы, Excel и PDF работают без ограничений.")
         model = os.getenv("REPORT_TEXT_MODEL", "claude-sonnet-5-5")
         data = {t: _compact(d) for t, d in sections}
         prompt = (f"Отчёт: {title}\nВалюта: {self.s.org.currency}\n\n"
@@ -387,7 +396,7 @@ class Services:
         if unknown_numbers(text, [data, title]):
             log.warning("в тексте для руководителя числа не из отчёта: %s", text)
             text += "\n\n⚠️ Часть цифр посчитана ИИ — сверьте с таблицами отчёта."
-        self.usage.record(str(user if user is not None else "web"), "quick", cost, model, "текст для руководителя: " + title)
+        self.usage.record(who, "smart", cost, model, "текст для руководителя: " + title)
         return Answer(fix_currency(text, self.s.org.currency), [], kind="quick", cost=cost)
 
     async def ask_assistant(self, key: Any, question: str, user: Any = None) -> Answer:
@@ -643,6 +652,12 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
     summary.column_dimensions["A"].width = 28
     summary.column_dimensions["B"].width = 48
     summary.column_dimensions["C"].width = 20
+    # данные из iiko (названия блюд, имена) — только текст: «=…» не должно стать формулой Excel
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

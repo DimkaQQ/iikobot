@@ -9,6 +9,17 @@ services:
       WEB_HOST: 0.0.0.0     # перекрывает WEB_HOST из .env: внутри контейнера иначе не достучаться
       WEB_PORT: 8080
       TZ: ${REPORT_TZ:-UTC}  # часовой пояс из .env: «сегодня» и «вчера» считаются по вашему времени
+      MPLCONFIGDIR: /tmp/matplotlib
+    # защита контейнера: файлы программы только для чтения (пишет лишь в data/ и logs/),
+    # без повышения прав и без лишних возможностей ядра
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    pids_limit: 512
     ports:
       - "127.0.0.1:${IIKOBOT_PORT:-8095}:8080"   # снаружи доступно только через Caddy
     volumes:

@@ -45,17 +45,23 @@ class Member:
                 "restaurants": list(self.restaurants)}
 
 
+NO_ACCESS = "(нет доступа)"
+
+
 def org_for(base: OrgConfig, role: str, restaurants: list[str] | None = None) -> OrgConfig:
     """Организация глазами человека: директору — вся сеть, управляющему — только его рестораны."""
     if role == "director":
         return replace(base, role="Директор сети", restaurant="")
-    if role == "manager" and restaurants:
-        deps = list(restaurants)
+    if role == "manager":
+        deps = list(restaurants or [])
+        if not deps:        # управляющий без ресторанов не видит ничего (а не всю сеть)
+            return replace(base, role="Управляющий рестораном", restaurant="", allowed_departments=[NO_ACCESS],
+                           chain_departments=[], chain_name="", raw_api=False)
         many = len(deps) > 1
         return replace(base, role="Управляющий рестораном" if not many else "Управляющий ресторанами",
                        restaurant=deps[0], allowed_departments=deps,
                        chain_departments=deps if many else [],
-                       chain_name=("Мои рестораны" if many else ""))
+                       chain_name=("Мои рестораны" if many else ""), raw_api=False)
     return base
 
 

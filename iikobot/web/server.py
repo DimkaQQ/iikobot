@@ -30,6 +30,7 @@ from ..config import Settings
 from ..iiko_client import IikoError
 from ..outputs import SheetsNotConfigured
 from ..access import ROLES, org_for, use_org
+from ..limits import RateLimit
 from ..services import Services, build_xlsx, friendly_error, sheets_blocks
 from ..speech import SpeechError
 from ..reports import (DIMENSIONS, FILTERS, METRICS, PARTS, PERIODS, WHEN, describe_schedule, describe_spec, next_run,
@@ -64,11 +65,19 @@ def check_init_data(init_data: str, bot_token: str, max_age: int = 24 * 3600) ->
     return json.loads(pairs.get("user", "{}"))
 
 
+# дорогие запросы (ИИ, распознавание речи) и вход — строже, остальное — мягче
+EXPENSIVE = ("/api/chat", "/api/report/text", "/api/voice")
+LOGIN = ("/api/auth/",)
+MAX_JSON = 512 * 1024
+MAX_QUESTION = 2000
+
+
 @dataclass
 class User:
     id: int
     name: str
     demo_login: bool = False
+    sid: str = ""           # у демо-входа общий id 0 — переписки разных посетителей разводим по сессии
 
 
 @dataclass
@@ -88,16 +97,21 @@ class WebApp:
             ("iikobot-web|" + s.telegram_token).encode()).hexdigest()) or secrets.token_hex(32)
         self.secret = seed.encode()
         self.logins: dict[str, dict[str, Any]] = {}
-        self.users: dict[int, UserState] = {}
+        self.users: dict[int | str, UserState] = {}
         self.files: dict[str, tuple[float, bytes, str, str]] = {}
         self.cache: dict[str, tuple[float, dict]] = {}
+        self.limits = {"expensive": RateLimit(int(os.getenv("WEB_AI_PER_MIN", "8"))),
+                       "login": RateLimit(20), "api": RateLimit(int(os.getenv("WEB_API_PER_MIN", "240")))}
         self.version = self._version()
+        self.csp = self._csp()
         self.app = self._build()
 
     # ------------------------------------------------------------ сессии
     def issue(self, u: User) -> str:
-        payload = _b64(json.dumps({"u": u.id, "n": u.name, "d": u.demo_login,
-                                   "e": int(time.time()) + SESSION_DAYS * 86400}).encode())
+        # «m» — режим сервера (демо/настоящий iiko): сессия из демо не открывает настоящие данные
+        payload = _b64(json.dumps({"u": u.id, "n": u.name[:80], "d": u.demo_login, "m": self._mode(),
+                                   "s": u.sid or (secrets.token_hex(8) if u.demo_login else ""),
+                                   "e": int(time.time()) + (1 if u.demo_login else SESSION_DAYS) * 86400}).encode())
         sig = _b64(hmac.new(self.secret, payload.encode(), hashlib.sha256).digest())
         return f"{payload}.{sig}"
 
@@ -112,7 +126,11 @@ class WebApp:
         d = json.loads(_unb64(payload))
         if d["e"] < time.time():
             raise web.HTTPUnauthorized(text="Сессия истекла — войдите заново")
-        u = User(int(d["u"]), d.get("n", ""), bool(d.get("d")))
+        if d.get("m") != self._mode():
+            raise web.HTTPUnauthorized(text="Сервер переключён на другие данные — войдите заново")
+        u = User(int(d["u"]), d.get("n", ""), bool(d.get("d")), str(d.get("s", "")))
+        if u.demo_login and not self.s.demo:
+            raise web.HTTPUnauthorized(text="Демо-вход закрыт — войдите через Telegram")
         if not u.demo_login and not self.svc.allowed(u.id):
             raise web.HTTPForbidden(text="Доступ закрыт администратором бота")
         # дальше в этом запросе всё считается с правами человека: управляющему — только его рестораны
@@ -122,12 +140,18 @@ class WebApp:
             self.svc.act_as(u.id)
         return u
 
+    def _mode(self) -> str:
+        return "demo" if self.s.demo else "live"
+
     def user(self, request: web.Request) -> User:
         auth = request.headers.get("Authorization", "")
         return self.verify(auth.removeprefix("Bearer ").strip())
 
     def state(self, u: User) -> UserState:
-        return self.users.setdefault(u.id, UserState())
+        key = f"{u.id}~{u.sid}" if u.demo_login else u.id
+        if key not in self.users and len(self.users) >= 2000:     # демо-сессий может быть много
+            self.users.pop(next(iter(self.users)))
+        return self.users.setdefault(key, UserState())
 
     def dev_login_allowed(self, request: web.Request) -> bool:
         if not self.s.demo:
@@ -153,6 +177,21 @@ class WebApp:
             self.logins[code]["status"] = "denied"
 
     # ------------------------------------------------------------ приложение
+    @staticmethod
+    def _csp() -> str:
+        """Content-Security-Policy: скрипты только свои и SDK Telegram (внедрённый чужой скрипт не выполнится),
+        встраивать страницу можно только в Telegram (защита от кликджекинга)."""
+        import re
+        html_text = (STATIC / "index.html").read_text(encoding="utf-8")
+        hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.encode()).digest()).decode() + "'"
+                          for m in re.findall(r"<script>(.*?)</script>", html_text, re.S))
+        return ("default-src 'self'; "
+                f"script-src 'self' https://telegram.org {hashes}; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; "
+                "connect-src 'self'; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; "
+                "object-src 'none'; base-uri 'none'; form-action 'self'; "
+                "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org")
+
     def _version(self) -> str:
         h = hashlib.sha1()
         for p in sorted(STATIC.rglob("*")):
@@ -162,7 +201,7 @@ class WebApp:
         return h.hexdigest()[:10]
 
     def _build(self) -> web.Application:
-        app = web.Application(client_max_size=MAX_AUDIO + 1024 * 1024, middlewares=[self._errors])
+        app = web.Application(client_max_size=MAX_AUDIO + 1024 * 1024, middlewares=[self._errors, self._guard])
         r = app.router
         r.add_get("/", self.index)
         r.add_get("/app", self.index)
@@ -220,11 +259,47 @@ class WebApp:
             return web.json_response({"error": friendly_error(e)}, status=500)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("Content-Security-Policy", self.csp)
+        resp.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)")
+        resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        if request.headers.get("X-Forwarded-Proto") == "https" or request.secure:
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         if request.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
         elif request.path.startswith("/assets/") and "/fonts/" not in request.path and "/icons/" not in request.path:
             resp.headers["Cache-Control"] = "no-cache"  # проверять обновления после каждого деплоя
         return resp
+
+    @staticmethod
+    def client_ip(request: web.Request) -> str:
+        """IP клиента. За Caddy/nginx (адрес прокси — частный) берём последний адрес из X-Forwarded-For:
+        его дописал наш прокси; то, что клиент прислал сам, стоит левее и не учитывается."""
+        remote = request.remote or ""
+        try:
+            behind_proxy = ipaddress.ip_address(remote).is_private
+        except ValueError:
+            behind_proxy = False
+        xff = request.headers.get("X-Forwarded-For", "")
+        if behind_proxy and xff:
+            return xff.split(",")[-1].strip() or remote
+        return remote
+
+    @web.middleware
+    async def _guard(self, request: web.Request, handler):
+        """Ограничения до любой работы: размер тела и частота запросов."""
+        path = request.path
+        if path.startswith("/api/"):
+            if path != "/api/voice" and (request.content_length or 0) > MAX_JSON:
+                raise web.HTTPRequestEntityTooLarge(max_size=MAX_JSON, actual_size=request.content_length or 0)
+            # ключ — человек (по подписи токена, без проверки прав — она дальше) или IP
+            auth = request.headers.get("Authorization", "")
+            who = "t:" + hashlib.sha256(auth.encode()).hexdigest()[:16] if auth else "ip:" + self.client_ip(request)
+            kind = ("expensive" if path in EXPENSIVE
+                    else "login" if path.startswith(LOGIN) and request.method == "POST" else "api")
+            key = ("ip:" + self.client_ip(request)) if kind == "login" else who
+            if not self.limits[kind].hit(key):
+                raise web.HTTPTooManyRequests(text="Слишком много запросов — подождите минуту")
+        return await handler(request)
 
     async def start(self) -> web.AppRunner:
         runner = web.AppRunner(self.app, access_log=None)
@@ -278,6 +353,8 @@ class WebApp:
             raise web.HTTPBadRequest(text="Бот не запущен — вход по ссылке недоступен")
         for k in [k for k, v in self.logins.items() if time.time() - v["t"] > 600]:
             self.logins.pop(k, None)
+        if len(self.logins) > 5000:
+            raise web.HTTPTooManyRequests(text="Слишком много попыток входа — попробуйте через несколько минут")
         code = secrets.token_urlsafe(18)
         self.logins[code] = {"t": time.time(), "status": "pending"}
         return web.json_response({"code": code, "url": f"https://t.me/{self.bot.username}?start=web_{code}"})
@@ -349,7 +426,7 @@ class WebApp:
 
     # ------------------------------------------------------------ ассистент
     def _conv_key(self, u: User, thread: str = "") -> str:
-        return f"web:{u.id}" + (f":{thread}" if thread in ("report",) else "")
+        return f"web:{u.id}" + (f"~{u.sid}" if u.demo_login and u.sid else "") + (f":{thread}" if thread in ("report",) else "")
 
     async def chat(self, request: web.Request) -> web.Response:
         u = self.user(request)
@@ -357,6 +434,8 @@ class WebApp:
         text = str(body.get("text", "")).strip()
         if not text:
             raise web.HTTPBadRequest(text="Пустой вопрос")
+        if len(text) > MAX_QUESTION:
+            raise web.HTTPBadRequest(text=f"Слишком длинный вопрос — до {MAX_QUESTION} символов")
         if body.get("voice"):
             text = f"(голосовое сообщение, расшифровка) {text}"
         key = self._conv_key(u, str(body.get("thread", "")))
@@ -402,7 +481,7 @@ class WebApp:
     async def action(self, request: web.Request) -> web.Response:
         u = self.user(request)
         body = await request.json()
-        if u.demo_login or not self.svc.writes.can_confirm(u.id, self.s.telegram_allowed_users):
+        if u.demo_login or not self.svc.can_write(u.id):
             raise web.HTTPForbidden(text="Нет прав подтверждать изменения в iiko")
         aid = request.match_info["id"]
         a = self.svc.writes.pending.get(aid)
@@ -484,6 +563,9 @@ class WebApp:
         u = self.user(request)
         if not self._admin(u):
             raise web.HTTPForbidden(text="Доступом управляет директор")
+        if u.demo_login and request.method != "GET":
+            # демо-вход открыт всем: через него нельзя выдать себе доступ, который останется после демо
+            raise web.HTTPForbidden(text="В демо-входе список доступа только для просмотра — войдите через Telegram")
         return u
 
     def _access_out(self) -> dict:
@@ -498,7 +580,9 @@ class WebApp:
                 "bot": getattr(self.bot, "username", "") or ""}
 
     async def access_list(self, request: web.Request) -> web.Response:
-        self._director(request)
+        u = self._director(request)
+        if u.demo_login:   # настоящие Telegram id и приглашения посторонним не показываем
+            return web.json_response({**self._access_out(), "members": [], "invites": [], "readonly": True})
         return web.json_response(self._access_out())
 
     async def access_save(self, request: web.Request) -> web.Response:
@@ -508,8 +592,6 @@ class WebApp:
             uid = int(str(b.get("id", "")).strip())
         except ValueError:
             raise web.HTTPBadRequest(text="Telegram id — это число (человек может узнать его у бота @userinfobot)")
-        if u.demo_login and self.s.demo is False:
-            raise web.HTTPForbidden(text="Нельзя")
         try:
             self.svc.access.save(uid, str(b.get("name", "")), str(b.get("role", "")),
                                  [str(x) for x in b.get("restaurants") or []], self.svc.all_departments())
@@ -545,12 +627,16 @@ class WebApp:
         self.svc.access.cancel_invite(request.match_info["code"])
         return web.json_response(self._access_out())
 
+    def _book_admin(self, u: User) -> bool:
+        """Править чужие общие шаблоны: директор, но не демо-вход (он открыт всем)."""
+        return self._admin(u) and not u.demo_login
+
     def _admin(self, u: User) -> bool:
         return (u.demo_login and self.s.demo) or self.svc.is_admin(u.id)
 
     def _tpl_out(self, t: dict, u: User) -> dict:
         return {**t, "mine": t.get("owner") == u.id,
-                "editable": self.svc.book.can_edit(t, u.id, self._admin(u)), "summary": describe_spec(t)}
+                "editable": self.svc.book.can_edit(t, u.id, self._book_admin(u)), "summary": describe_spec(t)}
 
     async def reports_meta(self, request: web.Request) -> web.Response:
         u = self.user(request)
@@ -575,12 +661,12 @@ class WebApp:
     async def template_save(self, request: web.Request) -> web.Response:
         u = self.user(request)
         body = await request.json()
-        t = self.svc.book.save_template(u.id, self._admin(u), body, request.match_info.get("id"))
+        t = self.svc.book.save_template(u.id, self._book_admin(u), body, request.match_info.get("id"))
         return web.json_response({"template": self._tpl_out(t, u)})
 
     async def template_delete(self, request: web.Request) -> web.Response:
         u = self.user(request)
-        self.svc.book.delete_template(u.id, self._admin(u), request.match_info["id"])
+        self.svc.book.delete_template(u.id, self._book_admin(u), request.match_info["id"])
         return web.json_response({"ok": True})
 
     async def report_run(self, request: web.Request) -> web.Response:

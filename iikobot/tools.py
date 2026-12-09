@@ -198,6 +198,9 @@ async def get_org_structure(ctx: ToolContext, args: dict) -> dict:
         {k: d.get(k) for k in ("id", "parentId", "code", "name", "type") if k in d}
         for d in deps
     ]
+    if not ctx.org.raw_api and ctx.org.allowed_departments:   # управляющему — только его рестораны
+        mine = set(ctx.org.allowed_departments)
+        items = [i for i in items if i.get("type") != "DEPARTMENT" or i.get("name") in mine]
     return {
         "source": "iiko: corporation/departments",
         "настройки_пользователя": {
@@ -893,6 +896,10 @@ async def _department_scope(ctx: ToolContext) -> tuple[set[str], set[str], set[s
 
 async def iiko_api_call(ctx: ToolContext, args: dict) -> dict:
     from . import iiko_api
+    if not ctx.org.raw_api:
+        raise ToolInputError("Прямые запросы к API iiko доступны только директору. Ответь по готовым "
+                             "инструментам (продажи, касса, явки, склад, OLAP) — они ограничены ресторанами "
+                             "пользователя.")
     e = iiko_api.BY_ID.get(str(args.get("endpoint_id", "")))
     if not e:
         raise ToolInputError("Нет такого endpoint_id — вызывать можно только методы из документации "

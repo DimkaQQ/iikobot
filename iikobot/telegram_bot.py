@@ -21,6 +21,7 @@ from .access import ROLES
 from .assistant import Answer, Conversation
 from .config import Settings
 from .inbox import Inbox
+from .limits import RateLimit
 from .reports import (PARTS, PERIODS, WD_SHORT, WHEN, describe_schedule, describe_spec,
                       next_run, parse_time, period_dates, when_text)
 from .services import Services
@@ -85,6 +86,7 @@ class IikoBot:
         self.conversations: dict[int, Conversation] = self.svc.conversations
         self.bot = Bot(s.telegram_token)
         self.dp = Dispatcher()
+        self.flood = RateLimit(int(os.getenv("BOT_PER_MIN", "30")))
         self.web = None          # веб-приложение (iikobot.web.server.WebApp), если запущено
         self.username = ""
         # «Откуда данные» по каждому ответу: id кнопки → текст справки (последние 2000 ответов)
@@ -534,7 +536,12 @@ class IikoBot:
         @dp.update.outer_middleware()
         async def as_user(handler, event, data):
             """Всё в этом сообщении/нажатии — с правами того, кто пишет: управляющему — его рестораны."""
+            chat = data.get("event_chat")
+            if chat is not None and chat.type != "private":
+                return None     # в группах бот молчит: цифры ресторана видели бы все участники чата
             u = data.get("event_from_user")
+            if u is not None and not self.flood.hit(str(u.id)):
+                return None     # больше BOT_PER_MIN сообщений/нажатий в минуту — молча пропускаем
             self.svc.act_as(u.id if u is not None and self.svc.allowed(u.id) else None)
             return await handler(event, data)
 
@@ -651,8 +658,8 @@ class IikoBot:
 
         @dp.message(Command("departments"))
         async def on_departments(m: Message) -> None:
-            if not self.allowed(m):
-                return
+            if not self.allowed(m) or self.svc.role(m.from_user.id) == "manager":
+                return          # список всех подразделений сети — не для управляющего одного ресторана
             try:
                 deps = await self.iiko.departments()
             except Exception as e:
@@ -733,7 +740,7 @@ class IikoBot:
         async def on_action(c: CallbackQuery) -> None:
             _, action_id, choice = (c.data or "").split(":", 2)
             uid = c.from_user.id
-            if not self.writes.can_confirm(uid, self.s.telegram_allowed_users):
+            if not self.svc.can_write(uid):
                 await c.answer("Нет прав подтверждать изменения в iiko", show_alert=True)
                 return
             a = self.writes.pending.get(action_id)

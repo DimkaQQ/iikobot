@@ -49,17 +49,45 @@ class UsageLog:
 
     def __init__(self, path: str | Path = "logs/usage.jsonl"):
         self.path = Path(path)
-        self.daily_limit = int(os.getenv("AI_DAILY_LIMIT", "0") or 0)   # 0 — без лимита
+        # сложных вопросов в день на человека (по умолчанию 40; 0 — без лимита)
+        self.daily_limit = int(os.getenv("AI_DAILY_LIMIT", "40") or 0)
+        # общий потолок трат на ИИ в день, $ (по умолчанию 25; 0 — без потолка): защита счёта от перерасхода
+        self.daily_budget = float(os.getenv("AI_DAILY_BUDGET_USD", "25") or 0)
         self._day = date.today()
         self._smart: dict[str, int] = defaultdict(int)   # сложных вопросов за сегодня по пользователям
+        self._spent = 0.0                                # потрачено сегодня всеми, $
+        self._restore()
+
+    def _restore(self) -> None:
+        """После перезапуска лимиты не обнуляются: сегодняшние траты читаем из журнала."""
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []
+        except OSError:
+            return
+        start = datetime.combine(date.today(), datetime.min.time()).timestamp()
+        for line in lines[-20000:]:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("ts", 0) >= start:
+                self._spent += float(r.get("cost") or 0)
+                if r.get("kind") == "smart":
+                    self._smart[str(r.get("user"))] += 1
 
     def _roll(self) -> None:
         if date.today() != self._day:
-            self._day, self._smart = date.today(), defaultdict(int)
+            self._day, self._smart, self._spent = date.today(), defaultdict(int), 0.0
+
+    def over_budget(self) -> bool:
+        self._roll()
+        return self.daily_budget > 0 and self._spent >= self.daily_budget
 
     def smart_left(self, user: str) -> int | None:
         """Сколько сложных (дорогих) вопросов осталось сегодня; None — без лимита."""
         self._roll()
+        if self.over_budget():
+            return 0
         if self.daily_limit <= 0:
             return None
         return max(0, self.daily_limit - self._smart[user])
@@ -67,6 +95,7 @@ class UsageLog:
     def record(self, user: str, kind: str, cost: float, model: str = "", question: str = "") -> None:
         """kind: quick — готовый отчёт, smart — полный ИИ-ассистент."""
         self._roll()
+        self._spent += cost
         if kind == "smart":
             self._smart[user] += 1
         try:
@@ -113,5 +142,7 @@ class UsageLog:
         if top:
             out.append("Больше всего тратят:\n" + "\n".join(f"   {u}: ${c:.2f}" for u, c in top))
         limit = f"{self.daily_limit} в день на человека" if self.daily_limit > 0 else "без лимита"
-        out.append(f"Лимит сложных вопросов: {limit} (AI_DAILY_LIMIT). Суммы — оценка по ценам Anthropic.")
+        budget = f"${self.daily_budget:.0f} в день на всех" if self.daily_budget > 0 else "без потолка"
+        out.append(f"Лимит сложных вопросов: {limit} (AI_DAILY_LIMIT). Потолок трат: {budget} "
+                   f"(AI_DAILY_BUDGET_USD). Суммы — оценка по ценам Anthropic.")
         return "\n\n".join(out)
