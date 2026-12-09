@@ -29,6 +29,7 @@ from aiohttp import web
 from ..config import Settings
 from ..iiko_client import IikoError
 from ..outputs import SheetsNotConfigured
+from ..access import ROLES, org_for, use_org
 from ..services import Services, build_xlsx, friendly_error, sheets_blocks
 from ..speech import SpeechError
 from ..reports import (DIMENSIONS, FILTERS, METRICS, PARTS, PERIODS, WHEN, describe_schedule, describe_spec, next_run,
@@ -112,8 +113,13 @@ class WebApp:
         if d["e"] < time.time():
             raise web.HTTPUnauthorized(text="Сессия истекла — войдите заново")
         u = User(int(d["u"]), d.get("n", ""), bool(d.get("d")))
-        if not u.demo_login and u.id not in self.s.telegram_allowed_users:
+        if not u.demo_login and not self.svc.allowed(u.id):
             raise web.HTTPForbidden(text="Доступ закрыт администратором бота")
+        # дальше в этом запросе всё считается с правами человека: управляющему — только его рестораны
+        if u.demo_login:
+            use_org(org_for(self.s.org, "director"))
+        else:
+            self.svc.act_as(u.id)
         return u
 
     def user(self, request: web.Request) -> User:
@@ -189,6 +195,11 @@ class WebApp:
         r.add_put("/api/reports/subscriptions/{id}", self.sub_save)
         r.add_delete("/api/reports/subscriptions/{id}", self.sub_delete)
         r.add_post("/api/reports/subscriptions/{id}/send", self.sub_send)
+        r.add_get("/api/access", self.access_list)
+        r.add_post("/api/access/members", self.access_save)
+        r.add_delete("/api/access/members/{id}", self.access_delete)
+        r.add_post("/api/access/invites", self.access_invite)
+        r.add_delete("/api/access/invites/{code}", self.access_invite_delete)
         r.add_static("/assets/", STATIC / "assets", append_version=False)
         return app
 
@@ -243,7 +254,7 @@ class WebApp:
             "demo": self.s.demo,
             "bot": getattr(self.bot, "username", "") or "",
             "dev_login": self.dev_login_allowed(request),
-            "restaurant": self.s.org.restaurant,
+            "restaurant": self.s.org.restaurant if not self.s.org.chain_departments else "",
             "version": self.version,
         })
 
@@ -256,7 +267,7 @@ class WebApp:
         except (PermissionError, ValueError) as e:
             raise web.HTTPUnauthorized(text=str(e))
         uid = int(tg.get("id", 0))
-        if uid not in self.s.telegram_allowed_users:
+        if not self.svc.allowed(uid):
             raise web.HTTPForbidden(text=f"Нет доступа. Ваш Telegram id: {uid} — передайте его администратору бота")
         name = " ".join(filter(None, [tg.get("first_name"), tg.get("last_name")])) or tg.get("username", "")
         u = User(uid, name)
@@ -290,10 +301,12 @@ class WebApp:
     # ------------------------------------------------------------ данные
     async def me(self, request: web.Request) -> web.Response:
         u = self.user(request)
-        org = self.s.org
+        org = self.svc.org
         deps = org.allowed_departments or org.chain_departments or ([org.restaurant] if org.restaurant else [])
+        role = "director" if u.demo_login else self.svc.role(u.id)
         return web.json_response({
-            "user": {"id": u.id, "name": u.name, "demo_login": u.demo_login},
+            "user": {"id": u.id, "name": u.name, "demo_login": u.demo_login,
+                     "role": role, "role_title": ROLES.get(role, "Сотрудник"), "admin": self._admin(u)},
             "demo": self.s.demo,
             "org": {"restaurant": org.restaurant, "chain": org.chain_name, "chain_head": org.chain_head,
                     "group": org.group_name, "departments": deps, "currency": org.currency,
@@ -316,14 +329,15 @@ class WebApp:
         args = await request.json() if request.can_read_body else {}
         if not isinstance(args, dict):
             raise web.HTTPBadRequest(text="Ожидался JSON-объект")
-        key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        org = self.svc.org      # у директора и управляющего разные рестораны «по умолчанию» — разные записи кэша
+        key = f"{org.restaurant}|{','.join(org.allowed_departments)}|" + name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         st = self.state(u)
         hit = self.cache.get(key)
         if hit and hit[0] > time.time():
             data = dict(hit[1])
             data["result_id"] = st.store.add(dict(data))
         else:
-            ctx = ToolContext(iiko=self.svc.iiko, org=self.s.org, store=st.store)
+            ctx = ToolContext(iiko=self.svc.iiko, org=org, store=st.store)
             data = await call_tool(ctx, name, args)
             today = date.today().isoformat()
             live = str(args.get("date_to", today)) >= today or name in ("store_balances", "cash_shifts")
@@ -465,6 +479,72 @@ class WebApp:
 
 
     # ------------------------------------------------------------ конструктор отчётов и рассылка
+    # ------------------------------------------------------------ роли и доступ (только директор)
+    def _director(self, request: web.Request) -> User:
+        u = self.user(request)
+        if not self._admin(u):
+            raise web.HTTPForbidden(text="Доступом управляет директор")
+        return u
+
+    def _access_out(self) -> dict:
+        acc = self.svc.access
+        listed = {m.id for m in acc.list()}
+        legacy = [{"id": uid, "name": f"id {uid}", "role": self.svc.role(uid),
+                   "role_title": "Директор" if self.svc.role(uid) == "director" else "Все рестораны (из .env)",
+                   "restaurants": [], "legacy": True}
+                  for uid in sorted(self.s.telegram_allowed_users) if uid not in listed]
+        return {"members": [m.out() for m in acc.list()] + legacy, "invites": acc.pending_invites(),
+                "departments": self.svc.all_departments(), "roles": ROLES,
+                "bot": getattr(self.bot, "username", "") or ""}
+
+    async def access_list(self, request: web.Request) -> web.Response:
+        self._director(request)
+        return web.json_response(self._access_out())
+
+    async def access_save(self, request: web.Request) -> web.Response:
+        u = self._director(request)
+        b = await request.json()
+        try:
+            uid = int(str(b.get("id", "")).strip())
+        except ValueError:
+            raise web.HTTPBadRequest(text="Telegram id — это число (человек может узнать его у бота @userinfobot)")
+        if u.demo_login and self.s.demo is False:
+            raise web.HTTPForbidden(text="Нельзя")
+        try:
+            self.svc.access.save(uid, str(b.get("name", "")), str(b.get("role", "")),
+                                 [str(x) for x in b.get("restaurants") or []], self.svc.all_departments())
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(self._access_out())
+
+    async def access_delete(self, request: web.Request) -> web.Response:
+        u = self._director(request)
+        uid = int(request.match_info["id"])
+        if uid == u.id:
+            raise web.HTTPBadRequest(text="Себя удалить нельзя")
+        try:
+            self.svc.access.remove(uid)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(self._access_out())
+
+    async def access_invite(self, request: web.Request) -> web.Response:
+        u = self._director(request)
+        b = await request.json()
+        try:
+            code = self.svc.access.invite(str(b.get("role", "")), [str(x) for x in b.get("restaurants") or []],
+                                          str(b.get("name", "")), u.id, self.svc.all_departments())
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        bot = getattr(self.bot, "username", "") or ""
+        return web.json_response({**self._access_out(), "code": code,
+                                  "url": f"https://t.me/{bot}?start=inv_{code}" if bot else ""})
+
+    async def access_invite_delete(self, request: web.Request) -> web.Response:
+        self._director(request)
+        self.svc.access.cancel_invite(request.match_info["code"])
+        return web.json_response(self._access_out())
+
     def _admin(self, u: User) -> bool:
         return (u.demo_login and self.s.demo) or self.svc.is_admin(u.id)
 

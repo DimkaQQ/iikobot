@@ -785,6 +785,8 @@ export async function more(root, q, ctx) {
       <a href="#/menu">${icon('menu')}Меню и ABC<span class="chev">${icon('chevron', 18)}</span></a>
       <a href="#/shifts">${icon('clock')}Явки<span class="chev">${icon('chevron', 18)}</span></a>
     </div>
+    ${me.user.admin ? `<h2 class="section-title">Управление</h2>
+    <div class="menu-list"><a href="#/access">${icon('users')}Доступ: директор и управляющие<span class="chev">${icon('chevron', 18)}</span></a></div>` : ''}
     <h2 class="section-title">Приложение</h2>
     <div class="menu-list">
       ${ctx.canInstall() ? `<button id="install">${icon('install')}Установить на экран «Домой»</button>` : ''}
@@ -792,7 +794,7 @@ export async function more(root, q, ctx) {
       <button id="refresh">${icon('refresh')}Обновить данные из iiko</button>
       <button id="logout">${icon('logout')}Выйти</button>
     </div>
-    <p class="section-title">${esc(me.user.name)}${me.demo ? ' · демо-режим, данные выдуманные' : ''}. ${esc(me.org.role)}${me.org.chain ? `, сеть «${esc(me.org.chain)}»` : ''}.</p>`;
+    <p class="section-title">${esc(me.user.name)}${me.demo ? ' · демо-режим, данные выдуманные' : ''}. ${esc(me.user.role_title || me.org.role)}: ${esc(me.org.departments.length > 1 && !me.org.restaurant ? 'все рестораны' : me.org.departments.join(', '))}.</p>`;
   $(root, '#install')?.addEventListener('click', () => ctx.install());
   $(root, '#refresh').addEventListener('click', () => { ctx.refresh(); toast('Данные будут загружены заново'); });
   $(root, '#logout').addEventListener('click', () => ctx.logout());

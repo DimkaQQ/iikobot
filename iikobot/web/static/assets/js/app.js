@@ -4,6 +4,7 @@ import {
   logout, mark, openLink, parseISO, persist, range, scopeLabel, setToken, sheet, state, tg, toast,
 } from './core.js';
 import * as V from './views.js';
+import { access } from './access.js';
 
 const app = document.getElementById('app');
 
@@ -21,10 +22,11 @@ const ROUTES = {
   reports: ['Отчёты', 'doc', V.reports, true],
   assistant: ['Ассистент', 'spark', V.assistant, false],
   more: ['Ещё', 'more', V.more, false],
+  access: ['Доступ', 'users', access, false],
 };
 const TABS = [['overview', 'Сводка', 'home'], ['sales', 'Аналитика', 'chart'], ['assistant', 'Ассистент', 'spark'], ['reports', 'Отчёты', 'doc'], ['more', 'Ещё', 'more']];
 const ANALYTICS = ['sales', 'menu', 'waiters', 'shifts', 'deleted'];
-const MORE = ['more', 'cash', 'stock', 'staff'];
+const MORE = ['more', 'cash', 'stock', 'staff', 'access'];
 const ROOT_TABS = ['overview', 'sales', 'assistant', 'reports', 'more'];
 const NAV = [
   ['Ресторан', [['overview', 'Сводка', 'home'], ['sales', 'Продажи', 'chart'], ['menu', 'Меню', 'menu'], ['waiters', 'Официанты', 'users'], ['shifts', 'Явки', 'clock'], ['deleted', 'Удаления', 'trash']]],

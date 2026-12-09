@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
+from .access import AccessBook, active_org, org_for, use_org
 from .assistant import Answer, Assistant, Conversation
-from .config import Settings, make_iiko_client
+from .config import OrgConfig, Settings, make_iiko_client
 from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, human_header, human_value, result_tables
 from .quick import Chat, Clarify, QuickAnswers, Route, _facts_numbers, _numbers_written, fix_currency
@@ -127,17 +128,52 @@ class Services:
         self.book = ReportBook(os.getenv("REPORTS_PATH")
                                or Path(os.getenv("DB_PATH", "data/iikobot.db")).parent / "reports.json")
         self.quick.book = self.book
+        # роли: директор и управляющие (data/access.json)
+        self.access = AccessBook(os.getenv("ACCESS_PATH")
+                                 or Path(os.getenv("DB_PATH", "data/iikobot.db")).parent / "access.json")
         # куда отправлять рассылку: ставит Telegram-бот — sender(чат, ответы, заголовок)
         self.sender: Callable[[int, list[Answer], str], Awaitable[None]] | None = None
         self.tz = ZoneInfo(os.getenv("REPORT_TZ", "Europe/Moscow"))
 
     def admins(self) -> set[int]:
-        """ADMIN_USERS; пусто — все разрешённые пользователи."""
+        """Директора: из списка доступа, а также ADMIN_USERS (пусто — все из TELEGRAM_ALLOWED_USERS, кого нет в списке)."""
         ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
-        return ids or set(self.s.telegram_allowed_users)
+        env = ids or set(self.s.telegram_allowed_users)
+        return {u for u in env if self.access.get(u) is None} | set(self.access.directors())
 
     def is_admin(self, user: int) -> bool:
         return user in self.admins()
+
+    # ---------------------------------------------------------------- роли
+    @property
+    def org(self) -> OrgConfig:
+        """Организация того, кто сейчас спрашивает (выставляется в начале запроса: use_org)."""
+        return active_org(self.s.org)
+
+    def allowed(self, user: int | None) -> bool:
+        return user is not None and (user in self.s.telegram_allowed_users or self.access.get(user) is not None)
+
+    def all_departments(self) -> list[str]:
+        org = self.s.org
+        return list(org.allowed_departments or org.chain_departments or ([org.restaurant] if org.restaurant else []))
+
+    def role(self, user: int) -> str:
+        m = self.access.get(user)
+        if m is not None:
+            return m.role
+        return "director" if user in self.admins() else "staff"     # staff — как раньше: всё видит, не админ
+
+    def org_for(self, user: int | None) -> OrgConfig:
+        if user is None:
+            return self.s.org
+        m = self.access.get(user)
+        if m is not None:
+            return org_for(self.s.org, m.role, m.restaurants)
+        return org_for(self.s.org, "director") if user in self.admins() else self.s.org
+
+    def act_as(self, user: int | None) -> None:
+        """Дальше в этом запросе/сообщении всё считается с правами этого человека."""
+        use_org(self.org_for(user))
 
     def _history(self):
         """Своя база истории продаж (DB_ENABLED, по умолчанию включена): прошлые дни — из неё, а не из iiko."""
@@ -394,7 +430,7 @@ class Services:
 
     def default_deps(self) -> list[str]:
         """Для готовых отчётов без вопроса: вся сеть, если в ней больше одного ресторана, иначе свой."""
-        org = self.s.org
+        org = self.org
         return list(org.chain_departments) if len(org.chain_departments) > 1 else (
             [org.restaurant] if org.restaurant else list(org.allowed_departments))
 
@@ -430,13 +466,13 @@ class Services:
         today = today or date.today()
         if d1 is None or d2 is None:
             d1, d2 = period_dates(tpl.get("period", "yesterday"), today)
-        ctx = ToolContext(iiko=self.iiko, org=self.s.org, store=store or ResultStore())
+        ctx = ToolContext(iiko=self.iiko, org=self.org, store=store or ResultStore())
         if not departments and not (tpl.get("filters") or {}).get("departments"):
             departments = self.default_deps()
         res = await run_pivot(ctx, tpl, d1, d2, departments)
         res["result_id"] = ctx.store.add(dict(res))
         deps = res["подразделения"] if isinstance(res["подразделения"], list) else []
-        text = pivot_text(res, self.s.org.currency, self.quick._scope(deps), today)
+        text = pivot_text(res, self.org.currency, self.quick._scope(deps), today)
         atts = []
         if excel:
             title = f"{tpl.get('name', 'Отчёт')} {d1:%d.%m}–{d2:%d.%m.%Y}"
@@ -504,8 +540,17 @@ class Services:
                 if key:
                     self.book.mark_sent(sub["id"], key)      # отмечаем до отправки — без дублей
                     log.info("рассылка «%s» для %s", sub["name"], sub["chat"])
-                    self._tasks.append(asyncio.create_task(self.send_mailing(sub, now.date())))
+                    self._tasks.append(asyncio.create_task(self._mailing_as_owner(sub, now.date())))
             self._tasks = [t for t in self._tasks if not t.done()]
+
+    async def _mailing_as_owner(self, sub: dict, today: date) -> None:
+        """Рассылка считается с правами того, кто её создал: управляющему — только его рестораны."""
+        owner = sub.get("owner")
+        if owner is not None and not self.allowed(int(owner)):
+            log.info("рассылка «%s» пропущена: у %s больше нет доступа", sub["name"], owner)
+            return
+        self.act_as(int(owner) if owner is not None else None)
+        await self.send_mailing(sub, today)
 
     async def execute_action(self, user_id: int, a: PendingAction, confirm: bool, conv: Conversation) -> ActionResult:
         """Выполняет (или отменяет) подготовленное изменение в iiko. Пишет журнал и заметку в разговор."""

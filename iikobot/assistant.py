@@ -10,6 +10,7 @@ from typing import Any
 
 import anthropic
 
+from .access import active_org
 from .config import OrgConfig
 from .iiko_client import IikoClient
 from .prompts import SYSTEM_PROMPT
@@ -137,12 +138,17 @@ class Conversation:
 
 
 class Assistant:
+    @property
+    def org(self) -> OrgConfig:
+        """Организация того, кто спрашивает (роль: директор — вся сеть, управляющий — свои рестораны)."""
+        return active_org(self.base_org)
+
     def __init__(self, iiko: IikoClient, org: OrgConfig, model: str = "claude-opus-5-5",
                  client: anthropic.AsyncAnthropic | None = None, sheets: Any = None, write_guard: Any = None):
         self.iiko = iiko
         self.sheets = sheets
         self.write_guard = write_guard
-        self.org = org
+        self.base_org = org
         self.model = model
         self.effort = os.getenv("CLAUDE_EFFORT", "high").strip().lower()
         if self.effort not in EFFORTS:

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from .access import active_org
 from .config import OrgConfig
 from .tools import Attachment, ResultStore, ToolContext, ToolRun, call_tool, resolve_departments
 from .usage import cost_usd
@@ -605,10 +606,14 @@ def comment_is_grounded(comment: str, facts: Any) -> bool:
 
 # ------------------------------------------------------------------ движок
 class QuickAnswers:
+    @property
+    def org(self) -> OrgConfig:
+        return active_org(self.base_org)
+
     def __init__(self, client: Any, iiko: Any, org: OrgConfig, model: str | None = None):
         self.client = client
         self.iiko = iiko
-        self.org = org
+        self.base_org = org
         self.model = model or os.getenv("CLAUDE_FAST_MODEL", "claude-haiku-5-5")
         self.enabled = os.getenv("QUICK_ANSWERS", "true").lower() not in ("0", "false", "no")
         self.comments = os.getenv("QUICK_COMMENTS", "true").lower() not in ("0", "false", "no")
@@ -629,12 +634,13 @@ class QuickAnswers:
         if self.iiko is None:
             return self.names
         today = date.today()
-        deps = list(self.org.allowed_departments or self.org.chain_departments
-                    or ([self.org.restaurant] if self.org.restaurant else []))
+        org = self.base_org                 # названия — по всей сети, общие для всех ролей
+        deps = list(org.allowed_departments or org.chain_departments
+                    or ([org.restaurant] if org.restaurant else []))
         args = {"date_from": (today - timedelta(days=60)).isoformat(), "date_to": today.isoformat(),
                 "sort_by": "revenue", "limit": 400, **({"departments": deps} if deps else {})}
         names: dict[str, list[str]] = {}
-        ctx = ToolContext(iiko=self.iiko, org=self.org, store=ResultStore())
+        ctx = ToolContext(iiko=self.iiko, org=org, store=ResultStore())
         for key, by in (("блюда", "dish"), ("группы", "dish_group"), ("сотрудники", "waiter")):
             try:
                 d = await call_tool(ctx, "sales_breakdown", {**args, "group_by": by})

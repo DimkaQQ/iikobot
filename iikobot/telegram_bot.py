@@ -17,6 +17,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (BotCommand, BotCommandScopeChat, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
 
+from .access import ROLES
 from .assistant import Answer, Conversation
 from .config import Settings
 from .inbox import Inbox
@@ -40,7 +41,8 @@ HELP = (
     "/app — дашборды · /new — новый разговор"
 )
 TIMES = ["07:00", "08:00", "09:00", "09:30", "10:00", "11:00", "12:00", "18:00", "20:00", "22:00", "23:00", "23:30"]
-HELP_ADMIN = "\n\nДля администратора: /usage — расходы на ИИ · /misunderstood — что бот понял не так"
+HELP_ADMIN = ("\n\nДля директора: /usage — расходы на ИИ · /misunderstood — что бот понял не так · "
+              "управляющие и доступ — в приложении: «Ещё» → «Доступ»")
 
 QUICK = {
     "day": "Отчёт для руководителя сети за вчера.",
@@ -120,7 +122,7 @@ class IikoBot:
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     def allowed(self, m: Message) -> bool:
-        return bool(m.from_user and m.from_user.id in self.s.telegram_allowed_users)
+        return bool(m.from_user and self.svc.allowed(m.from_user.id))
 
     # ------------------------------------------------------------ ответ
     async def answer(self, chat_id: int, question: str, reply_to: Message | None = None,
@@ -529,9 +531,27 @@ class IikoBot:
     def _register(self) -> None:
         dp = self.dp
 
+        @dp.update.outer_middleware()
+        async def as_user(handler, event, data):
+            """Всё в этом сообщении/нажатии — с правами того, кто пишет: управляющему — его рестораны."""
+            u = data.get("event_from_user")
+            self.svc.act_as(u.id if u is not None and self.svc.allowed(u.id) else None)
+            return await handler(event, data)
+
         @dp.message(CommandStart(deep_link=True))
         async def on_start_link(m: Message, command: CommandObject) -> None:
             arg = command.args or ""
+            if arg.startswith("inv_"):                  # приглашение от директора
+                u = m.from_user
+                mem = self.svc.access.accept(arg[4:], u.id, u.full_name or u.username or str(u.id))
+                if mem is None:
+                    await m.answer("Приглашение устарело или уже использовано. Попросите директора прислать новое.")
+                    return
+                self.svc.act_as(u.id)
+                where = ", ".join(mem.restaurants) if mem.restaurants else "все рестораны"
+                await m.answer(f"✅ Готово: вы — {ROLES.get(mem.role, mem.role).lower()} ({where}).")
+                await on_help(m)
+                return
             if arg.startswith("web_") and self.web is not None:
                 if not self.allowed(m):
                     self.web.deny_login(arg[4:])
@@ -552,7 +572,11 @@ class IikoBot:
                                "передайте его администратору бота.")
                 return
             is_admin = bool(m.from_user and m.from_user.id in self.admins())
-            await m.answer(HELP + (HELP_ADMIN if is_admin else ""), reply_markup=self.help_keyboard())
+            org = self.svc.org
+            who = (f"\n\n👤 {ROLES.get(self.svc.role(m.from_user.id), 'Сотрудник')}: "
+                   + (", ".join(org.allowed_departments) if org.allowed_departments and org.restaurant
+                      else "все рестораны")) if m.from_user else ""
+            await m.answer(HELP + (HELP_ADMIN if is_admin else "") + who, reply_markup=self.help_keyboard())
 
         @dp.message(Command("app"))
         async def on_app(m: Message) -> None:
@@ -597,7 +621,7 @@ class IikoBot:
 
         @dp.callback_query(F.data.regexp(r"^(r[tpb]|m[a-zA-Z])(:|$)"))
         async def on_report_cb(c: CallbackQuery) -> None:
-            if c.from_user.id not in self.s.telegram_allowed_users or not c.message:
+            if not self.svc.allowed(c.from_user.id) or not c.message:
                 await c.answer("Нет доступа", show_alert=True)
                 return
             await self.on_report_button(c)
@@ -668,7 +692,7 @@ class IikoBot:
         @dp.callback_query(F.data.startswith("ask:"))
         async def on_ask(c: CallbackQuery) -> None:
             name = (c.data or "")[4:]
-            if c.from_user.id not in self.s.telegram_allowed_users or not c.message or name not in self.svc.PRESETS:
+            if not self.svc.allowed(c.from_user.id) or not c.message or name not in self.svc.PRESETS:
                 await c.answer("Нет доступа", show_alert=True)
                 return
             await c.answer()
@@ -676,7 +700,7 @@ class IikoBot:
 
         @dp.callback_query(F.data.startswith("plan:"))
         async def on_plan(c: CallbackQuery) -> None:
-            if c.from_user.id not in self.s.telegram_allowed_users or not c.message:
+            if not self.svc.allowed(c.from_user.id) or not c.message:
                 await c.answer("Нет доступа", show_alert=True)
                 return
             _, plan_id, choice = (c.data or "").split(":", 2)
@@ -692,7 +716,7 @@ class IikoBot:
 
         @dp.callback_query(F.data.startswith("src:"))
         async def on_sources(c: CallbackQuery) -> None:
-            if c.from_user.id not in self.s.telegram_allowed_users:
+            if not self.svc.allowed(c.from_user.id):
                 await c.answer("Нет доступа", show_alert=True)
                 return
             detail = self._sources.get((c.data or "")[4:])
@@ -842,7 +866,7 @@ async def main() -> None:
     if s.demo:
         log.warning("ДЕМО-РЕЖИМ: бот работает на выдуманных данных, не на вашем iiko")
     if not s.telegram_allowed_users:
-        log.warning("TELEGRAM_ALLOWED_USERS пуст — бот никому не будет отвечать")
+        log.warning("TELEGRAM_ALLOWED_USERS пуст — бот ответит только тем, кого добавили в «Доступ»")
     await IikoBot(s).run()
 
 

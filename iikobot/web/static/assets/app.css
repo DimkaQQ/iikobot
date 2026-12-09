@@ -486,3 +486,25 @@ td .unit { font-size: 1em; color: inherit; font-weight: inherit; margin-left: 0.
 td.n + td:not(.n), th.n + th:not(.n) { padding-left: 14px; }
 td.n, th.n { white-space: nowrap; }
 td.nw { white-space: nowrap; }
+/* «Доступ»: роли и приглашения */
+.seg button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+.seg-wide { display: flex; width: 100%; }
+.seg-wide button { flex: 1; min-height: 40px; }
+.access-invite { display: grid; gap: 12px; margin-bottom: var(--gap); }
+.access-invite .hint, .by-id .hint { margin: -4px 0 0; font-size: 13px; }
+.btn.full { width: 100%; justify-content: center; }
+.btn.danger { color: var(--negative); }
+.invite-link { display: grid; gap: 10px; padding: 12px; border-radius: 12px; background: var(--accent-soft); }
+.invite-link p { margin: 0; font-size: 14px; }
+.invite-link .report-actions { margin: 0; }
+.link-box { padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--rule); font-size: 13px; overflow-wrap: anywhere; }
+.by-id { border-top: 1px solid var(--rule); padding-top: 10px; }
+.by-id summary { cursor: pointer; color: var(--accent); font-weight: 500; font-size: 14px; padding: 6px 0; }
+.by-id[open] { display: grid; gap: 10px; }
+.people { display: grid; gap: 8px; margin-bottom: var(--gap); }
+.person { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--r-panel); background: var(--surface); border: 1px solid var(--rule); }
+.person .who { display: grid; gap: 2px; min-width: 0; }
+.person .who b { font-weight: 600; overflow-wrap: anywhere; }
+.person .who span { font-size: 13px; color: var(--muted); }
+.person .link-btn { flex: none; min-height: 40px; }
+.person.editing { display: grid; justify-content: stretch; gap: 12px; }
