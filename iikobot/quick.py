@@ -905,7 +905,8 @@ class QuickAnswers:
         lines = [f"Выручка: {money(t.get('выручка_со_скидкой'), cur)}"]
         facts: dict[str, Any] = {"выручка": t.get("выручка_со_скидкой"), "чеков": t.get("чеков"),
                                  "средний_чек": t.get("средний_чек"), "гостей": t.get("гостей"),
-                                 "фудкост_%": t.get("фудкост_%"), "скидки": t.get("скидки")}
+                                 "фудкост_%": t.get("фудкост_%"), "скидки": t.get("скидки"),
+                                 "наценки": t.get("наценки")}
         p = None
         c1, c2 = self._cmp(r)
         if r.cmp or not (r.d1 == r.d2 == today):   # сегодняшний день ещё идёт — с полным днём не сравниваем
@@ -928,6 +929,8 @@ class QuickAnswers:
             lines.append(f"Фудкост: {pct(t.get('фудкост_%'))}{change(t.get('фудкост_%'), g('фудкост_%'), points=True)}")
         if t.get("скидки"):
             lines.append(f"Скидки: {money(t.get('скидки'), cur)}")
+        if t.get("наценки"):
+            lines.append(f"Наценки (обслуживание и др.): {money(t.get('наценки'), cur)}")
         days = (min(r.d2, today) - r.d1).days + 1
         if days > 1 and t.get("выручка_со_скидкой"):
             avg = t["выручка_со_скидкой"] / days
@@ -995,9 +998,14 @@ class QuickAnswers:
                 parts = ([f"недостача {money(abs(short), cur)}"] if short else []) + ([f"излишек +{money(over, cur)}"] if over else [])
                 out.append(f"• Расхождения в кассе: {plural(nbad, 'смена', 'смены', 'смен')}, {', '.join(parts)}")
                 facts["расхождения_смен"], facts["недостача"], facts["излишек"] = nbad, round(abs(short), 2), round(over, 2)
-            unacc = [x for x in cash.get("смены") or [] if x.get("статус") == "UNACCEPTED"]
+            shifts = cash.get("смены") or []
+            unacc = [x for x in shifts if x.get("статус") == "UNACCEPTED"] \
+                if any(x.get("статус") == "ACCEPTED" for x in shifts) else []   # не принимают вообще — не сигнал
             if unacc:
                 out.append(f"• Не приняты кассовые смены: {len(unacc)}")
+            if ct.get("смен_без_пересчёта_наличных"):
+                out.append(f"• Наличные не пересчитаны: {plural(ct['смен_без_пересчёта_наличных'], 'смена', 'смены', 'смен')} "
+                           "(остаток в iiko не введён — расхождение неизвестно)")
                 facts["непринятых_смен"] = len(unacc)
         except Exception as e:
             log.info("касса недоступна: %s", e)
@@ -1111,9 +1119,14 @@ class QuickAnswers:
             lines.append("\nСмены с расхождением:")
             lines += [f"• №{x.get('смена_№')} от {str(x.get('открыта', ''))[:10]} — {money(x.get('расхождение'), cur)}, "
                       f"кассир {x.get('кассир') or '—'}" for x in bad[:10]]
-        unacc = [x for x in d.get("смены") or [] if x.get("статус") == "UNACCEPTED"]
+        shifts = d.get("смены") or []
+        unacc = [x for x in shifts if x.get("статус") == "UNACCEPTED"] \
+            if any(x.get("статус") == "ACCEPTED" for x in shifts) else []
         if unacc:
             lines.append(f"\nНе приняты: {plural(len(unacc), 'смена', 'смены', 'смен')}")
+        if t.get("смен_без_пересчёта_наличных"):
+            lines.append(f"\nНаличные не пересчитаны: {plural(t['смен_без_пересчёта_наличных'], 'смена', 'смены', 'смен')} — "
+                         "остаток в iiko не введён, расхождение по ним неизвестно.")
         return (self._head("💵", "Касса", r, today), "\n".join(lines),
                 {"итого": t, "смен_с_расхождением": len(bad), "непринятых": len(unacc)})
 

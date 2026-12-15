@@ -75,6 +75,7 @@ async def check_rights(iiko, deps: list, y: date) -> None:
     dep = next((d for d in deps if d.get("type") == "DEPARTMENT"), None)
     probes = [
         ("сотрудники", lambda: iiko.employees()),
+        ("номенклатура (названия товаров на складе)", lambda: iiko.products()),
         ("склады и остатки", lambda: iiko.store_balances(f"{y}T23:00:00")),
         ("кассовые смены", lambda: iiko.call("GET", "/v2/cashshifts/list",
                                              [("openDateFrom", y.isoformat()), ("openDateTo", y.isoformat()),

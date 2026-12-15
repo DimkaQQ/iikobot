@@ -168,15 +168,18 @@ export async function overview(root) {
     ]);
     if (cash.status === 'fulfilled') {
       const c = cash.value, bad = (c.смены || []).filter((x) => Math.abs(x.расхождение || 0) >= 0.01);
-      const una = (c.смены || []).filter((x) => x.статус === 'UNACCEPTED');
+      // «не приняты» — только если в сети смены вообще принимают (иначе это их обычная практика, а не сигнал)
+      const una = (c.смены || []).some((x) => x.статус === 'ACCEPTED') ? (c.смены || []).filter((x) => x.статус === 'UNACCEPTED') : [];
+      const nUnc = c.итого?.смен_без_пересчёта_наличных || 0;
       if (bad.length) {
         const sh = bad.filter((x) => x.расхождение < 0), ov = bad.filter((x) => x.расхождение > 0);
         const parts = [sh.length && `недостача ${fmt.money(sh.reduce((a, x) => a + x.расхождение, 0))}`, ov.length && `излишек +${fmt.money(ov.reduce((a, x) => a + x.расхождение, 0))}`].filter(Boolean);
         push(sh.length ? 'bad' : 'warn', `Расхождения в кассе: ${bad.length} ${plural(bad.length, 'смена', 'смены', 'смен')}`, parts.join(', '), '#/cash');
       }
       if (una.length) push('warn', `Не приняты смены: ${una.length}`, 'закрытые, но не принятые в iiko', '#/cash');
+      if (nUnc) push('', `Наличные не пересчитаны: ${nUnc} ${plural(nUnc, 'смена', 'смены', 'смен')}`, 'остаток в кассе не введён — расхождение по ним неизвестно', '#/cash');
       if (!bad.length && !una.length && (c.итого?.смен ?? 0) === 0) push('', 'Кассовых смен за период нет', '', '#/cash');
-      else if (!bad.length && !una.length) push('ok', 'Касса без расхождений', `${c.итого?.смен ?? 0} ${plural(c.итого?.смен ?? 0, 'смена', 'смены', 'смен')} за период`, '#/cash');
+      else if (!bad.length && !una.length && !nUnc) push('ok', 'Касса без расхождений', `${c.итого?.смен ?? 0} ${plural(c.итого?.смен ?? 0, 'смена', 'смены', 'смен')} за период`, '#/cash');
     } else push('', 'Кассовые смены не загрузились', esc(cash.reason?.message || ''), '#/cash');
     if (del.status === 'fulfilled') {
       const d = del.value;
@@ -271,7 +274,7 @@ function tabs(active) {
 const isOpenShift = (x) => !x.конец || !/^\d{4}-\d\d-\d\d/.test(String(x.конец));
 const WD_SHORT = { Понедельник: 'Пн', Вторник: 'Вт', Среда: 'Ср', Четверг: 'Чт', Пятница: 'Пт', Суббота: 'Сб', Воскресенье: 'Вс' };
 // расхождение кассы: недостача — красным, излишек — цветом предупреждения
-const diffCell = (v) => (Math.abs(v || 0) < 0.01 ? '<span class="dash">0</span>' : `<span class="${v < 0 ? 'neg' : 'warn-text'}">${v > 0 ? '+' : ''}${fmt.money(v)}</span>`);
+const diffCell = (v) => (v == null ? '<span class="dash">не пересчит.</span>' : Math.abs(v || 0) < 0.01 ? '<span class="dash">0</span>' : `<span class="${v < 0 ? 'neg' : 'warn-text'}">${v > 0 ? '+' : ''}${fmt.money(v)}</span>`);
 const DIMS = [['dish', 'Блюда'], ['dish_group', 'Группы'], ['dish_category', 'Категории'], ['waiter', 'Официанты'], ['day', 'По дням'],
   ['hour', 'По часам'], ['weekday', 'Дни недели'], ['pay_type', 'Оплаты'], ['order_type', 'Тип заказа'], ['discount_type', 'Скидки'], ['department', 'Рестораны']];
 
@@ -461,7 +464,7 @@ export async function cash(root) {
       <div class="kpi"><div class="kpi-label">Изъятия</div><div class="kpi-value">${moneyHTML(t.изъятия)}</div></div>
       <div class="kpi"><div class="kpi-label">Недостача</div><div class="kpi-value ${short ? 'neg' : ''}">${moneyHTML(short)}</div><div class="delta">${nShort ? `${nShort} ${plural(nShort, 'смена', 'смены', 'смен')}` : 'нет'}</div></div>
       <div class="kpi"><div class="kpi-label">Излишек</div><div class="kpi-value">${moneyHTML(over)}</div><div class="delta">${nOver ? `${nOver} ${plural(nOver, 'смена', 'смены', 'смен')}` : 'нет'}</div></div>
-      <p class="kpi-note">Расхождение = наличные, пересчитанные при закрытии смены, минус ожидаемые по iiko. Недостача и излишек считаются отдельно: в сумме они гасили бы друг друга. Сумма по кассе может немного отличаться от выручки в «Продажах»: касса считает по сменам и способам оплаты, а не по проданным блюдам.</p>`;
+      ${t.смен_без_пересчёта_наличных ? `<p class="kpi-note"><b>В ${t.смен_без_пересчёта_наличных} ${plural(t.смен_без_пересчёта_наличных, 'смене', 'сменах', 'сменах').replace(/^\d+ /, '')} наличные при закрытии не пересчитаны</b> (остаток в iiko — 0): расхождение по ним неизвестно и в недостачу не входит.</p>` : ''}<p class="kpi-note">Расхождение = наличные, пересчитанные при закрытии смены, минус ожидаемые по iiko. Недостача и излишек считаются отдельно: в сумме они гасили бы друг друга. Сумма по кассе может немного отличаться от выручки в «Продажах»: касса считает по сменам и способам оплаты, а не по проданным блюдам.</p>`;
     const st = { OPEN: '<span class="tag a">открыта</span>', UNACCEPTED: '<span class="tag warn">не принята</span>', ACCEPTED: '<span class="tag">принята</span>', CLOSED: '<span class="tag">закрыта</span>' };
     table(el, [
       { key: 'открыта', title: 'Смена', cls: 'name', html: (x) => `${esc(fmtDay(x.открыта))}<span class="sub">№${esc(x['смена_№'])} · касса ${esc(x['касса_№'])}${x.кассир ? ' · ' + esc(x.кассир) : ''}</span>` },

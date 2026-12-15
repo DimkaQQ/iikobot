@@ -176,6 +176,11 @@ def _metrics(row: dict[str, Any], with_guests: bool) -> dict[str, Any]:
         "чеков": int(checks),
         "средний_чек": _div(rev, checks),
     }
+    if GROSS in row and DISCOUNT in row:
+        # наценки (обслуживание и т. п.): выручка = без скидки − скидки + наценки; поле iiko IncreaseSum
+        inc = rev - _num(row.get(GROSS)) + _num(row.get(DISCOUNT))
+        if abs(inc) >= 1:
+            out["наценки"] = _r(inc)
     if COST in row:
         cost = _num(row.get(COST))
         out["себестоимость"] = _r(cost)
@@ -609,7 +614,14 @@ async def store_balances(ctx: ToolContext, args: dict) -> dict:
         datetime.fromisoformat(ts)
     except ValueError:
         raise ToolInputError("at: формат ГГГГ-ММ-ДДTЧЧ:ММ:СС")
-    bal, prods, stores = await ctx.iiko.store_balances(ts), await ctx.iiko.products(), await ctx.iiko.stores()
+    bal, stores = await ctx.iiko.store_balances(ts), await ctx.iiko.stores()
+    try:
+        prods = await ctx.iiko.products()
+    except IikoError as e:
+        if "403" in str(e):
+            raise ToolInputError("У пользователя iiko нет права на номенклатуру (код B_EN) — без него не видно названий "
+                                 "товаров. Попросите администратора iiko выдать это право пользователю бота.") from e
+        raise
     pname = {p.get("id"): p.get("name") for p in prods}
     # в настоящем iiko mainUnit — id единицы измерения; показываем только читаемое название
     punit = {p.get("id"): u for p in prods
@@ -841,31 +853,47 @@ async def cash_shifts(ctx: ToolContext, args: dict) -> dict:
     items = data if isinstance(data, list) else []
     rows = []
     for x in items:
+        st = x.get("sessionStatus") or x.get("sessionStaus")
+        diff: float | None = _r(_num(x.get("cashDiff")))
+        expected = (_num(x.get("sessionStartCash")) + _num(x.get("salesCash"))
+                    + _num(x.get("payIn")) - _num(x.get("payOut")))
+        # Наличные при закрытии не пересчитали (остаток 0, «расхождение» = минус вся ожидаемая наличность):
+        # это не недостача. Так бывает в сетях, где смены в iiko не принимают.
+        uncounted = (st != "ACCEPTED" and "cashRemain" in x and abs(_num(x.get("cashRemain"))) < 0.01
+                     and diff and diff < 0 and abs(diff + expected) < 1)
+        if uncounted:
+            diff = None
+        user = x.get("responsibleUserId") or x.get("responsibleUser")
         rows.append({
             "смена_№": x.get("sessionNumber"), "касса_№": x.get("cashRegNumber"),
             "открыта": x.get("openDate"), "закрыта": x.get("closeDate"),
-            "статус": x.get("sessionStatus") or x.get("sessionStaus"),
-            "кассир": emps.get(x.get("responsibleUser"), x.get("responsibleUser")),
+            "статус": st,
+            "кассир": emps.get(user, user),
             "менеджер": emps.get(x.get("managerId"), x.get("managerId")),
             "заказы_со_скидкой": _r(_num(x.get("payOrders"))),
             "наличные": _r(_num(x.get("salesCash"))), "карты": _r(_num(x.get("salesCard"))),
             "в_кредит": _r(_num(x.get("salesCredit"))),
             "за_счёт_заведения": _r(_num(x.get("sumWriteoffOrders"))),
             "внесения": _r(_num(x.get("payIn"))), "изъятия": _r(_num(x.get("payOut"))),
-            "расхождение": _r(_num(x.get("cashDiff"))), "id": x.get("id"),
+            "расхождение": diff, "наличные_пересчитаны": not uncounted, "id": x.get("id"),
         })
     rows.sort(key=lambda r: str(r["открыта"]))
     tot = {k: _r(sum(r[k] for r in rows)) for k in
-           ("заказы_со_скидкой", "наличные", "карты", "в_кредит", "за_счёт_заведения", "внесения", "изъятия", "расхождение")}
+           ("заказы_со_скидкой", "наличные", "карты", "в_кредит", "за_счёт_заведения", "внесения", "изъятия")}
+    tot["расхождение"] = _r(sum(r["расхождение"] or 0 for r in rows))
+    skipped = sum(1 for r in rows if r["расхождение"] is None)
     return {
         "source": "iiko: v2/cashshifts/list (кассовые смены)",
         "период": f"{d1} — {d2}",
         "подразделения": [d.get("name") for d in deps],
         # недостача и излишек отдельно: в общей сумме они гасят друг друга
         "итого": {"смен": len(rows), **tot,
-                  "недостача": _r(sum(r["расхождение"] for r in rows if r["расхождение"] < 0)),
-                  "излишек": _r(sum(r["расхождение"] for r in rows if r["расхождение"] > 0)),
-                  "смен_с_расхождением": sum(1 for r in rows if r["расхождение"])},
+                  "недостача": _r(sum(r["расхождение"] for r in rows if (r["расхождение"] or 0) < 0)),
+                  "излишек": _r(sum(r["расхождение"] for r in rows if (r["расхождение"] or 0) > 0)),
+                  "смен_с_расхождением": sum(1 for r in rows if r["расхождение"]),
+                  "смен_без_пересчёта_наличных": skipped},
+        **({"примечание": f"В {skipped} сменах наличные при закрытии не пересчитаны (остаток в iiko — 0): "
+                          "расхождение по ним неизвестно и в недостачу не входит"} if skipped else {}),
         "смены": rows[:60],
         "смены_с_расхождением": [r for r in rows if r["расхождение"]][:30],
         FULL_KEY: {"смены": rows},

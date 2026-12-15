@@ -61,7 +61,7 @@ async def test_generic_read_injects_allowed_departments():
     q = fake.calls[-1][1]
     assert sorted(v for k, v in q if k == "departmentId") == ["d1", "d2"]   # чужой d3 не запрошен
     data = json.loads(text)
-    assert data["result_id"] == "R1" and data["всего_строк"] == 2
+    assert data["result_id"] == "R1" and data["всего_строк"] == 3
 
 
 async def test_generic_foreign_department_refused():
@@ -110,9 +110,13 @@ async def test_cash_shifts():
     fake = FakeIiko()
     text, err = await run_tool(ctx_for(fake), "cash_shifts", {"date_from": "2026-12-01", "date_to": "2026-12-02"})
     data = json.loads(text)
-    assert data["итого"]["смен"] == 2 and data["итого"]["заказы_со_скидкой"] == 51351
+    assert data["итого"]["смен"] == 3 and data["итого"]["заказы_со_скидкой"] == 56351
     assert data["смены_с_расхождением"][0]["расхождение"] == -150
     assert data["смены"][0]["кассир"] == "Иванова Анна"
+    # непересчитанная смена — не недостача
+    s3 = next(x for x in data["смены"] if x["смена_№"] == 585)
+    assert s3["расхождение"] is None and s3["кассир"] == "Иванова Анна"
+    assert data["итого"]["недостача"] == -150 and data["итого"]["смен_без_пересчёта_наличных"] == 1
 
 
 async def test_generic_rows_exportable():

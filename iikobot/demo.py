@@ -428,9 +428,11 @@ class DemoIiko:
                 n += 1
                 out.append({"id": f"shift-{dep_id}-{d}", "sessionNumber": n, "cashRegNumber": int(dep_id[-1]),
                             "openDate": f"{d}T10:00:00", "closeDate": None if d == self.today else f"{d}T23:40:00",
-                            "responsibleUser": emp_cash, "managerId": emp_mng, "payOrders": round(total, 2),
-                            "salesCash": cash, "salesCard": round(total - cash, 2), "salesCredit": 0,
-                            "sumWriteoffOrders": 0, "payIn": 25000, "payOut": round(cash * 0.5, 2), "cashDiff": diff,
+                            "responsibleUserId": emp_cash, "managerId": emp_mng, "payOrders": round(total, 2),
+                            "sessionStartCash": 0, "salesCash": cash, "salesCard": round(total - cash, 2),
+                            "salesCredit": 0, "sumWriteoffOrders": 0, "payIn": 25000, "payOut": round(cash * 0.5, 2),
+                            # как в настоящем iiko: остаток = ожидаемый + расхождение
+                            "cashRemain": round(25000 + cash - round(cash * 0.5, 2) + diff, 2), "cashDiff": diff,
                             "sessionStatus": "OPEN" if d == self.today else
                             ("ACCEPTED" if d < self.today - timedelta(days=2) else "UNACCEPTED")})
                 d += timedelta(days=1)

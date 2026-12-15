@@ -43,6 +43,11 @@ CASHSHIFTS = [
     {"id": "s2", "sessionNumber": 584, "cashRegNumber": 1, "openDate": "2026-12-02T09:50:00", "closeDate": "2026-12-02T23:00:00",
      "responsibleUser": "e1", "managerId": "e2", "payOrders": 30000, "salesCash": 10000, "salesCredit": 0, "salesCard": 20000,
      "sumWriteoffOrders": 500, "payIn": 0, "payOut": 1000, "cashDiff": -150, "sessionStatus": "UNACCEPTED"},
+    # как в настоящей сети: смену не приняли и наличные не пересчитали — остаток 0, «расхождение» = минус вся наличность
+    {"id": "s3", "sessionNumber": 585, "cashRegNumber": 1, "openDate": "2026-12-02T10:00:00", "closeDate": "2026-12-02T22:00:00",
+     "responsibleUserId": "e1", "managerId": "e2", "payOrders": 5000, "salesCash": 4000, "salesCredit": 0, "salesCard": 1000,
+     "sumWriteoffOrders": 0, "sessionStartCash": 0, "payIn": 0, "payOut": 1000, "cashRemain": 0, "cashDiff": -3000,
+     "sessionStatus": "UNACCEPTED"},
 ]
 
 
