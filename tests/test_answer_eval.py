@@ -81,7 +81,7 @@ async def test_summary_answers_average_per_day_and_a_vs_b(svc):  # noqa: F811
     for c in (ae._a_vs_b, ae._avg_per_day_w, ae._week_vs_week):
         t = ae.Truth(ToolContext(iiko=svc.iiko, org=ORG, store=ResultStore()), names, date.today(), names)
         assert all(w_.found(ans.text) for w_ in await c(t)), (c.__name__, ans.text)
-    assert "В среднем за день:" in ans.text and "выручка тогда" in ans.text and "% больше, чем Ресторан Б" in ans.text
+    assert "В среднем за день:" in ans.text and "Прошлый период (" in ans.text
 
 
 async def test_wrong_last_week_goes_to_stronger_model(svc):  # noqa: F811

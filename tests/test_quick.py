@@ -41,6 +41,7 @@ class Fake:
 @pytest.fixture
 async def svc(monkeypatch, tmp_path):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("QUICK_COMMENTS", "true")   # комментарий ИИ проверяется здесь (по умолчанию выключен)
     monkeypatch.chdir(tmp_path)
     s = Settings("", "", "", True, "claude-opus-5-5", "", {1}, ORG, demo=True)
     sv = Services(s)
@@ -66,7 +67,7 @@ async def test_question_answered_by_code_with_grounded_comment(svc):
     ans = await svc.ask(1, "сколько заработали вчера?")
     assert ans.kind == "quick"
     assert f"{round(t['выручка_со_скидкой']):,} ₸".replace(",", " ") in ans.text
-    assert "💬 Средний чек" in ans.text and "Сравнение: с " in ans.text
+    assert "💬 Средний чек" in ans.text and "Прошлый период (" in ans.text
     assert not any(c.get("agent") for c in fake.calls)       # дорогая модель не вызывалась
     assert ans.cost < 0.002                                  # маршрут + комментарий на Haiku — доли цента
     d = ans.sources_detail(demo=True)
@@ -245,7 +246,7 @@ async def test_explicit_comparison_period(svc):
     svc.quick.client = Fake(routes=[{"requests": [req("summary", m1, m1_end, cmp=(m0, m0_end))]}], comments=[""])
     ans = await svc.ask(1, "сравни прошлый месяц с позапрошлым")
     from iikobot.quick import period_name
-    assert f"Сравнение: с {period_name(m0, m0_end, t)}" in ans.text
+    assert f"Прошлый период ({period_name(m0, m0_end, t)})" in ans.text
 
 
 def test_name_matching():

@@ -440,6 +440,9 @@ class Services:
     async def _quick_answer(self, conv: Conversation, route: Route | list[Route], user: str, question: str,
                             extra_cost: float = 0.0) -> Answer:
         routes = [route] if isinstance(route, Route) else list(route)
+        if re.search(r"больше|меньше|сравн|разниц|\bvs\b|против", question or "", re.I):
+            for rt in routes:
+                rt.vs = True
         try:
             res = await self.quick.answer(routes)
         except Exception as e:

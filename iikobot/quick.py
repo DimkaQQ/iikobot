@@ -335,9 +335,11 @@ class Route:
     deps: list[str]
     cmp: tuple[date, date] | None = None     # с чем сравнивать, если пользователь назвал сам
     item: str = ""                           # блюдо или сотрудник
+    vs: bool = False                         # в вопросе просили сравнить рестораны между собой
 
     def key(self) -> tuple:
-        return (self.intent, self.d1, self.d2, tuple(self.deps), self.cmp, self.item.casefold())
+        return (self.intent, self.d1, self.d2, tuple(self.deps), self.cmp, self.item.casefold(),
+                self.vs and self.intent in ("summary", "report"))
 
     def describe(self) -> str:
         s = f"{self.intent} за {self.d1}—{self.d2}, рестораны: {', '.join(self.deps) or 'все'}"
@@ -616,7 +618,7 @@ class QuickAnswers:
         self.base_org = org
         self.model = model or os.getenv("CLAUDE_FAST_MODEL", "claude-haiku-5-5")
         self.enabled = os.getenv("QUICK_ANSWERS", "true").lower() not in ("0", "false", "no")
-        self.comments = os.getenv("QUICK_COMMENTS", "true").lower() not in ("0", "false", "no")
+        self.comments = os.getenv("QUICK_COMMENTS", "false").lower() not in ("0", "false", "no")
         self._cache: dict[tuple, tuple[float, QuickResult, Any]] = {}
         # глубина размышлений маршрутизатора: с размышлением Haiku понимает сложные и голосовые вопросы заметно лучше
         self.router_effort = os.getenv("ROUTER_EFFORT", "medium")
@@ -930,7 +932,7 @@ class QuickAnswers:
         if t.get("скидки"):
             lines.append(f"Скидки: {money(t.get('скидки'), cur)}")
         if t.get("наценки"):
-            lines.append(f"Наценки (обслуживание и др.): {money(t.get('наценки'), cur)}")
+            lines.append(f"Наценки: {money(t.get('наценки'), cur)}")
         days = (min(r.d2, today) - r.d1).days + 1
         if days > 1 and t.get("выручка_со_скидкой"):
             avg = t["выручка_со_скидкой"] / days
@@ -940,8 +942,8 @@ class QuickAnswers:
             facts["дней"] = days
         if p is not None:
             note = " (сегодня — неполный день)" if r.d2 >= today else ""
-            was = f", выручка тогда {money(p.get('выручка_со_скидкой'), cur)}" if p.get("выручка_со_скидкой") else ""
-            lines.append(f"\nСравнение: с {period_name(c1, c2, today)}{was}{note}")
+            was = f": {money(p.get('выручка_со_скидкой'), cur)}" if p.get("выручка_со_скидкой") else ""
+            lines.append(f"\nПрошлый период ({period_name(c1, c2, today)}){was}{note}")
             if p.get("выручка_со_скидкой") and t.get("выручка_со_скидкой") is not None:
                 facts["разница_выручки"] = round(t["выручка_со_скидкой"] - p["выручка_со_скидкой"], 2)
         deps_rows = sorted(now.get("по_подразделениям") or [], key=lambda x: -(x.get("выручка_со_скидкой") or 0))
@@ -959,8 +961,9 @@ class QuickAnswers:
             a, b = deps_rows[0], deps_rows[1]
             ra, rb = a.get("выручка_со_скидкой") or 0, b.get("выручка_со_скидкой") or 0
             if len(deps_rows) == 2 and rb > 0:
-                lines.append(f"{a['подразделение']} — на {pct((ra / rb - 1) * 100)} больше, чем {b['подразделение']} "
-                             f"(+{money(ra - rb, cur)})")
+                if r.vs:                            # только если об этом спросили — иначе лишний текст
+                    lines.append(f"{a['подразделение']} — на {pct((ra / rb - 1) * 100)} больше, чем {b['подразделение']} "
+                                 f"(+{money(ra - rb, cur)})")
                 facts["разница_ресторанов"] = {"больше": a["подразделение"], "на_%": round((ra / rb - 1) * 100, 1),
                                                "на_сумму": round(ra - rb, 2)}
         return "\n".join(lines), facts
@@ -1004,15 +1007,15 @@ class QuickAnswers:
             if unacc:
                 out.append(f"• Не приняты кассовые смены: {len(unacc)}")
             if ct.get("смен_без_пересчёта_наличных"):
-                out.append(f"• Наличные не пересчитаны: {plural(ct['смен_без_пересчёта_наличных'], 'смена', 'смены', 'смен')} "
-                           "(остаток в iiko не введён — расхождение неизвестно)")
+                out.append(f"• Наличные не пересчитаны: {plural(ct['смен_без_пересчёта_наличных'], 'смена', 'смены', 'смен')}")
                 facts["непринятых_смен"] = len(unacc)
         except Exception as e:
             log.info("касса недоступна: %s", e)
         try:
             dl = await call_tool(ctx, "deleted_items", self._args(r))
             if dl.get("итого_сумма"):
-                out.append(f"• Удаления после заказа: {money(dl['итого_сумма'], cur)} ({num(dl.get('итого_шт'))} поз.)")
+                out.append(f"• Удаления: {money(dl['итого_сумма'], cur)} "
+                           f"({plural(int(dl.get('итого_шт') or 0), 'позиция', 'позиции', 'позиций')})")
                 facts["удалено_на_сумму"] = dl["итого_сумма"]
         except Exception as e:
             log.info("удаления недоступны: %s", e)
@@ -1259,7 +1262,7 @@ class QuickAnswers:
             facts[x["dish"]] = {"выручка": x.get("выручка_со_скидкой"), "шт": x.get("блюд_шт"),
                                 "выручка_раньше": p.get("выручка_со_скидкой"), "шт_раньше": p.get("блюд_шт"),
                                 "доля_%": x.get("доля_выручки_%"), "фудкост_%": x.get("фудкост_%")}
-        return head, "\n\n".join(lines) + f"\n\nСравнение: с {period_name(c1, c2, today)}", facts
+        return head, "\n\n".join(lines) + f"\n\nПрошлый период: {period_name(c1, c2, today)}", facts
 
     async def _waiter(self, ctx: ToolContext, r: Route, today: date):
         cur = self._cur()
@@ -1290,7 +1293,7 @@ class QuickAnswers:
             facts[x["официант"]] = {"выручка": x.get("выручка_со_скидкой"), "чеков": x.get("чеков"),
                                     "средний_чек": x.get("средний_чек"), "допродажи_%": up,
                                     "выручка_раньше": p.get("выручка_со_скидкой"), "средний_чек_раньше": p.get("средний_чек")}
-        return head, "\n\n".join(blocks) + f"\n\nСравнение: с {period_name(c1, c2, today)}", facts
+        return head, "\n\n".join(blocks) + f"\n\nПрошлый период: {period_name(c1, c2, today)}", facts
 
     async def _template(self, ctx: ToolContext, r: Route, today: date):
         """Шаблон из конструктора по названию: сводная таблица текстом + Excel-файл."""
