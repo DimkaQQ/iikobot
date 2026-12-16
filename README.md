@@ -305,7 +305,7 @@ iiko.ваш-домен.ru {
 ```
 `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`. Сертификат Caddy получит сам. В `.env`: `WEB_PUBLIC_URL=https://iiko.ваш-домен.ru`.
 
-Обновление: `git pull && docker compose up -d --build`.
+Обновление: `git pull && docker compose up -d --build`. После правки `.env` или `org.toml` — `docker compose restart iikobot`: эти файлы подключены томами, и сам Docker их изменений не замечает (контейнер продолжит работать со старыми настройками).
 
 ## Установка
 

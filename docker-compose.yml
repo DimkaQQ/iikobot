@@ -1,4 +1,6 @@
 # Запуск:  docker compose up -d --build
+# После правки .env или org.toml:  docker compose restart iikobot
+#   (файлы подключены томами — сам Docker их изменений не видит и контейнер не перезапускает)
 # Проверка: docker compose run --rm iikobot python -m iikobot.check
 services:
   iikobot:
