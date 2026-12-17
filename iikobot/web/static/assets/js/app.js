@@ -5,28 +5,28 @@ import {
 } from './core.js';
 import * as V from './views.js';
 import { access } from './access.js';
-import { admin, company, expiredScreen, onboarding, subscription, trialBanner } from './saas.js';
+import { admin, company, expiredScreen, firstSteps, onboarding, subscription, trialBanner } from './saas.js';
 
 const app = document.getElementById('app');
 
-// разделы: [хэш, заголовок, иконка, вид, нужен период]
+// разделы: [заголовок, иконка, вид, нужен период, что внутри — подсказка в меню]
 const ROUTES = {
-  overview: ['Сводка', 'home', V.overview, true],
-  sales: ['Продажи', 'chart', V.sales, true],
-  menu: ['Меню', 'menu', V.menu, true],
-  waiters: ['Официанты', 'users', V.waiters, true],
-  shifts: ['Явки', 'clock', V.shifts, true],
-  deleted: ['Удаления', 'trash', V.deleted, true],
-  cash: ['Касса', 'cash', V.cash, true],
-  stock: ['Склад', 'box', V.stock, false],
-  staff: ['Сотрудники', 'users', V.staff, false],
-  reports: ['Отчёты', 'doc', V.reports, true],
-  assistant: ['Ассистент', 'spark', V.assistant, false],
-  more: ['Ещё', 'more', V.more, false],
-  access: ['Доступ', 'users', access, false],
-  company: ['Компания', 'store', company, false],
-  subscription: ['Подписка', 'cash', subscription, false],
-  admin: ['Клиенты сервиса', 'users', admin, false],
+  overview: ['Сводка', 'home', V.overview, true, 'Главные цифры и что требует внимания'],
+  sales: ['Продажи', 'chart', V.sales, true, 'Блюда, группы, дни, часы и оплаты'],
+  menu: ['Меню', 'menu', V.menu, true, 'ABC-анализ, фудкост и прибыль блюд'],
+  waiters: ['Официанты', 'users', V.waiters, true, 'Рейтинг, средний чек и допродажи'],
+  shifts: ['Явки', 'clock', V.shifts, true, 'Кто и сколько часов работал'],
+  deleted: ['Удаления', 'trash', V.deleted, true, 'Что удалили из заказов и кто'],
+  cash: ['Касса', 'cash', V.cash, true, 'Кассовые смены и расхождения'],
+  stock: ['Склад', 'box', V.stock, false, 'Остатки и минусы на складах'],
+  staff: ['Сотрудники', 'users', V.staff, false, 'Команда из iiko: должности и ставки'],
+  reports: ['Отчёты', 'doc', V.reports, true, 'Готовые отчёты, конструктор и рассылка'],
+  assistant: ['Ассистент', 'spark', V.assistant, false, 'Спросите текстом или голосом'],
+  more: ['Ещё', 'more', V.more, false, ''],
+  access: ['Доступ', 'shield', access, false, 'Кто видит данные: директор и управляющие'],
+  company: ['Компания', 'gear', company, false, 'Рестораны, планы и допродажи'],
+  subscription: ['Подписка', 'card', subscription, false, 'Тариф, срок и мои компании'],
+  admin: ['Клиенты сервиса', 'briefcase', admin, false, 'Все компании, продление и тарифы'],
 };
 const TABS = [['overview', 'Сводка', 'home'], ['sales', 'Аналитика', 'chart'], ['assistant', 'Ассистент', 'spark'], ['reports', 'Отчёты', 'doc'], ['more', 'Ещё', 'more']];
 const ANALYTICS = ['sales', 'menu', 'waiters', 'shifts', 'deleted'];
@@ -34,10 +34,15 @@ const MORE = ['more', 'cash', 'stock', 'staff', 'access', 'company', 'subscripti
 const NO_SCOPE = ['assistant', 'more', 'access', 'company', 'subscription', 'admin'];
 const ROOT_TABS = ['overview', 'sales', 'assistant', 'reports', 'more'];
 const NAV = [
-  ['Ресторан', [['overview', 'Сводка', 'home'], ['sales', 'Продажи', 'chart'], ['menu', 'Меню', 'menu'], ['waiters', 'Официанты', 'users'], ['shifts', 'Явки', 'clock'], ['deleted', 'Удаления', 'trash']]],
-  ['Деньги и склад', [['cash', 'Касса', 'cash'], ['stock', 'Склад', 'box'], ['staff', 'Сотрудники', 'users']]],
-  ['Работа', [['reports', 'Отчёты', 'doc'], ['assistant', 'Ассистент', 'spark']]],
+  ['Ресторан', ['overview', 'sales', 'menu', 'waiters', 'shifts', 'deleted']],
+  ['Деньги и склад', ['cash', 'stock', 'staff']],
+  ['Работа', ['reports', 'assistant']],
 ];
+// «Управление» — только то, что этому человеку доступно
+function manageItems(me) {
+  return [me.user.admin && 'access', me.saas?.director && 'company', me.saas && 'subscription', me.saas?.super && 'admin'].filter(Boolean);
+}
+const initials = (n) => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -127,30 +132,51 @@ function login(msg = '') {
 // ---------------------------------------------------------------- оболочка
 function shell() {
   const me = state.me;
+  const navLink = (k) => `<a class="nav" href="#/${k}" data-r="${k}" title="${esc(ROUTES[k][4])}">${icon(ROUTES[k][1], 18)}${ROUTES[k][0]}</a>`;
+  const groups = [...NAV, ...(manageItems(me).length ? [['Управление', manageItems(me)]] : [])];
+  const company = me.saas?.tenant?.name || me.org.chain || me.org.restaurant || '';
   app.innerHTML = `
     <div class="shell">
       <aside class="sidebar" aria-label="Разделы">
         <a class="wordmark" href="#/">${mark(28)}iikobot</a>
-        ${NAV.map(([g, items]) => `<div class="group">${g}</div>${items.map(([k, t, i]) => `<a class="nav" href="#/${k}" data-r="${k}">${icon(i, 18)}${t}</a>`).join('')}`).join('')}
-        <div class="foot">${me.saas ? `<a href="#/subscription"><b>${esc(me.saas.tenant.name)}</b></a>` : ''}${me.demo ? '<span class="demo-badge" style="justify-self:start">Демо-данные</span>' : ''}<span>${esc(me.user.name)}</span><a href="#/more">Настройки и выход</a></div>
+        ${groups.map(([g, items]) => `<div class="group">${g}</div>${items.map(navLink).join('')}`).join('')}
+        <button class="account" id="account" aria-haspopup="dialog">
+          <span class="avatar" aria-hidden="true">${esc(initials(me.user.name))}</span>
+          <span class="who"><b>${esc(me.user.name)}</b><small>${esc(company || me.user.role_title || '')}</small></span>${icon('down', 16)}
+        </button>
       </aside>
       <div class="main">
         <div class="topbar">
-          <span class="mark">${mark(28)}</span>
-          <button class="scope-btn" id="scope" aria-haspopup="dialog">${icon('store', 18)}<span id="scope-label"></span>${icon('down', 16)}</button>
+          <a class="mark" href="#/" aria-label="На главную">${mark(28)}</a>
+          <button class="chip-select" id="scope" aria-haspopup="dialog">${icon('store', 18)}<span id="scope-label"></span>${icon('down', 16)}</button>
+          <button class="chip-select period-chip" id="period-btn" aria-haspopup="dialog">${icon('calendar', 18)}<span id="period-label"></span>${icon('down', 16)}</button>
           <span class="spacer"></span>
-          ${me.demo ? '<span class="demo-badge">Демо</span>' : ''}
-          <button class="icon-btn" id="reload" aria-label="Обновить данные">${icon('refresh', 20)}</button>
+          ${me.demo && !me.saas ? '<span class="demo-badge">Демо</span>' : ''}
+          <button class="icon-btn" id="reload" aria-label="Обновить данные" title="Обновить данные из iiko">${icon('refresh', 20)}</button>
         </div>
-        ${trialBanner()}
+        <div id="banner"></div>
         <div id="period"></div>
         <main id="view"></main>
       </div>
-      <nav class="tabbar" aria-label="Разделы">${TABS.map(([k, t, i]) => `<a href="#/${k}" data-t="${k}">${icon(i, 22)}<span>${t}</span></a>`).join('')}</nav>
+      <nav class="tabbar" aria-label="Разделы">${TABS.map(([k, t, i]) => `<a href="#/${k}" data-t="${k}"><span class="tab-ico">${icon(i, 22)}</span><span>${t}</span></a>`).join('')}</nav>
     </div>`;
   document.getElementById('scope').addEventListener('click', openScope);
-  document.getElementById('reload').addEventListener('click', () => { clearData(); haptic('light'); render(); });
+  document.getElementById('period-btn').addEventListener('click', openPeriod);
+  document.getElementById('account').addEventListener('click', openAccount);
+  document.getElementById('reload').addEventListener('click', () => { clearData(); haptic('light'); toast('Загружаю свежие данные из iiko'); render(); });
   render();
+}
+
+function openAccount() {
+  const me = state.me;
+  sheet('Профиль', (body, close) => {
+    const t = me.saas?.tenant;
+    body.innerHTML = `<div class="account-head"><span class="avatar lg">${esc(initials(me.user.name))}</span><div><b>${esc(me.user.name)}</b><small>${esc(me.user.role_title || '')}${t ? ' · ' + esc(t.name) : ''}</small></div></div>
+      <div class="menu-list">${manageItems(me).map((k) => `<a href="#/${k}">${icon(ROUTES[k][1])}<span>${ROUTES[k][0]}<small>${esc(ROUTES[k][4])}</small></span><span class="chev">${icon('chevron', 18)}</span></a>`).join('')}
+        <button id="acc-out">${icon('logout')}<span>Выйти</span></button></div>`;
+    body.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => close()));
+    body.querySelector('#acc-out').addEventListener('click', () => { close(); logout(); });
+  });
 }
 
 let cleanup = null;
@@ -164,13 +190,18 @@ async function render() {
   document.querySelectorAll('[data-t]').forEach((a) => (a.dataset.t === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   backButton(!ROOT_TABS.includes(name));
   document.getElementById('scope-label').textContent = scopeLabel();
-  // на «Ассистенте», «Ещё» и «Доступе» выбор ресторана ни на что не влияет — не показываем
+  // на «Ассистенте», «Ещё» и в настройках выбор ресторана ни на что не влияет — не показываем
   document.getElementById('scope').hidden = NO_SCOPE.includes(name) || (allDeps().length < 2 && name !== 'overview' && !needsPeriod);
+  document.getElementById('period-btn').hidden = !needsPeriod;
+  document.getElementById('period-label').textContent = periodLabel();
+  // «пробный период: N дней» — на сводке и в подписке, чтобы не занимать место на каждом экране
+  document.getElementById('banner').innerHTML = ['overview', 'subscription'].includes(name) ? trialBanner() : '';
   periodBar(needsPeriod);
   if (typeof cleanup === 'function') cleanup();
   const el = document.getElementById('view');
   el.className = 'view'; void el.offsetWidth;
   try { cleanup = await view(el, q, ctx); } catch (e) { console.error(e); el.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  if (name === 'overview' && state.me.saas?.director) firstSteps(el);
 }
 window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
 
@@ -198,6 +229,29 @@ function periodBar(show) {
   };
   el.querySelector('#d1')?.addEventListener('change', apply);
   el.querySelector('#d2')?.addEventListener('change', apply);
+}
+
+function periodLabel() {
+  const p = state.period;
+  return p.preset === 'custom' ? fmtRange(range()) : (PRESETS.find(([k]) => k === p.preset) || [, '7 дней'])[1];
+}
+
+function openPeriod() {
+  sheet('Период', (body, close) => {
+    const p = state.period, r = range(), today = range({ preset: 'today' }).to;
+    body.innerHTML = PRESETS.filter(([k]) => k !== 'custom').map(([k, t]) => `<button class="opt" data-p="${k}"><span>${t}<small>${esc(fmtRange(range({ preset: k })))}</small></span>${p.preset === k ? `<span class="tick">${icon('check', 20)}</span>` : ''}</button>`).join('')
+      + `<div class="custom-period"><b>Свои даты</b><div class="date-inputs"><input type="date" id="pd1" value="${r.from}" max="${today}" aria-label="С"> – <input type="date" id="pd2" value="${r.to}" max="${today}" aria-label="По"></div>
+         <button class="btn primary full" id="pd-ok">Показать</button></div>`;
+    body.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => { state.period = { preset: b.dataset.p }; persist(); haptic('select'); close(); render(); }));
+    body.querySelector('#pd-ok').addEventListener('click', () => {
+      const a = body.querySelector('#pd1').value, b = body.querySelector('#pd2').value;
+      if (!a || !b) return toast('Выберите обе даты');
+      if (a > today || b > today) return toast('Будущие даты выбрать нельзя — данных ещё нет');
+      if (parseISO(a) > parseISO(b)) return toast('Начало периода позже конца');
+      if ((parseISO(b) - parseISO(a)) / 864e5 > 366) return toast('Период больше года — выберите короче');
+      state.period = { preset: 'custom', from: a, to: b }; persist(); haptic('select'); close(); render();
+    });
+  });
 }
 
 function openScope() {

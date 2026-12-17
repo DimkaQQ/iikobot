@@ -265,9 +265,9 @@ function rankList(el, rows) {
 }
 
 // ================================================================ АНАЛИТИКА
-const ANALYTICS_TABS = [['sales', 'Продажи'], ['menu', 'Меню'], ['waiters', 'Официанты'], ['shifts', 'Явки'], ['deleted', 'Удаления']];
+const ANALYTICS_TABS = [['sales', 'Продажи', 'chart'], ['menu', 'Меню', 'menu'], ['waiters', 'Официанты', 'users'], ['shifts', 'Явки', 'clock'], ['deleted', 'Удаления', 'trash']];
 function tabs(active) {
-  return `<nav class="tabs" aria-label="Разделы аналитики">${ANALYTICS_TABS.map(([k, t]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+  return `<nav class="tabs pills" aria-label="Разделы аналитики">${ANALYTICS_TABS.map(([k, t, i]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${icon(i, 16)}${t}</a>`).join('')}</nav>`;
 }
 
 // незакрытая явка: в iiko нет даты конца (у нас — текст «на смене…» вместо даты)
@@ -835,27 +835,30 @@ function linkify(s) { return s.replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="$
 // ================================================================ ЕЩЁ
 export async function more(root, q, ctx) {
   const me = state.me;
-  root.innerHTML = `${head('Ещё')}
-    <div class="menu-list">
-      <a href="#/cash">${icon('cash')}Касса<span class="chev">${icon('chevron', 18)}</span></a>
-      <a href="#/stock">${icon('box')}Склад<span class="chev">${icon('chevron', 18)}</span></a>
-      <a href="#/staff">${icon('users')}Сотрудники<span class="chev">${icon('chevron', 18)}</span></a>
+  // у каждого пункта — что внутри: человек выбирает по задаче, а не угадывает по названию
+  const item = (href, ico, title, sub, tone = '') => `<a href="${href}"><span class="tile-ico ${tone}">${icon(ico)}</span><span>${esc(title)}<small>${esc(sub)}</small></span><span class="chev">${icon('chevron', 18)}</span></a>`;
+  const manage = [
+    me.user.admin && item('#/access', 'shield', 'Доступ', 'Пригласить управляющих, роли и рестораны', 'violet'),
+    me.saas?.director && item('#/company', 'gear', 'Компания', 'Рестораны, планы, допродажи, подключение iiko', 'slate'),
+    me.saas && item('#/subscription', 'card', 'Подписка', me.saas.tenants.length > 1 ? 'Тариф, срок и мои компании' : 'Тариф и срок', 'green'),
+    me.saas?.super && item('#/admin', 'briefcase', 'Клиенты сервиса', 'Все компании, продление и тарифы', 'amber'),
+  ].filter(Boolean);
+  root.innerHTML = `${head('Ещё', 'Остальные разделы и настройки')}
+    <h2 class="section-title">Деньги и склад</h2>
+    <div class="menu-list rich">
+      ${item('#/cash', 'cash', 'Касса', 'Кассовые смены и расхождения', 'green')}
+      ${item('#/stock', 'box', 'Склад', 'Остатки и минусы на складах', 'amber')}
+      ${item('#/staff', 'users', 'Сотрудники', 'Команда из iiko: должности и ставки', 'blue')}
     </div>
-    ${me.user.admin || me.saas ? `<h2 class="section-title">Управление</h2>
-    <div class="menu-list">
-      ${me.user.admin ? `<a href="#/access">${icon('users')}Доступ: директор и управляющие<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
-      ${me.saas?.director ? `<a href="#/company">${icon('store')}Компания: рестораны, планы, допродажи<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
-      ${me.saas ? `<a href="#/subscription">${icon('cash')}Подписка${me.saas.tenants.length > 1 ? ' и мои компании' : ''}<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
-      ${me.saas?.super ? `<a href="#/admin">${icon('users')}Клиенты сервиса<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
-    </div>` : ''}
+    ${manage.length ? `<h2 class="section-title">Управление</h2><div class="menu-list rich">${manage.join('')}</div>` : ''}
     <h2 class="section-title">Приложение</h2>
     <div class="menu-list">
       ${ctx.canInstall() ? `<button id="install">${icon('install')}Установить на экран «Домой»</button>` : ''}
-      ${ctx.iosHint() ? `<div style="padding:14px 0;font-size:14px;color:var(--ink-2)">${icon('install')} Чтобы установить на iPhone: «Поделиться» → «На экран Домой».</div>` : ''}
+      ${ctx.iosHint() ? `<div class="hint-row">${icon('install')} Чтобы установить на iPhone: «Поделиться» → «На экран Домой».</div>` : ''}
       <button id="refresh">${icon('refresh')}Обновить данные из iiko</button>
-      <button id="logout">${icon('logout')}Выйти</button>
+      <button id="logout" class="danger-row">${icon('logout')}Выйти</button>
     </div>
-    <p class="section-title">${esc(me.user.name)}${me.demo ? ' · демо-режим, данные выдуманные' : ''}. ${esc(me.user.role_title || me.org.role)}: ${esc(me.org.departments.length > 1 && !me.org.restaurant ? 'все рестораны' : me.org.departments.join(', '))}.</p>`;
+    <p class="section-title">${esc(me.user.name)}${me.demo ? ' · демо-данные' : ''}. ${esc(me.user.role_title || me.org.role)}: ${esc(me.org.departments.length > 1 && !me.org.restaurant ? 'все рестораны' : me.org.departments.join(', '))}.</p>`;
   $(root, '#install')?.addEventListener('click', () => ctx.install());
   $(root, '#refresh').addEventListener('click', () => { ctx.refresh(); toast('Данные будут загружены заново'); });
   $(root, '#logout').addEventListener('click', () => ctx.logout());

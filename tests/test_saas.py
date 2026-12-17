@@ -240,3 +240,14 @@ async def test_bot_access_follows_tenant(saas_env):
         assert not bot.user_allowed(1) and "закончился" in bot.saas_hint(1)
     finally:
         await hub.close()
+
+
+async def test_catalog_from_own_iiko(saas):
+    a = await login(saas, 1)
+    await saas.post("/api/signup", headers=a, json={"demo": True, "name": "Кафе"})
+    r = await saas.get("/api/tenant/catalog", headers=a)
+    assert r.status == 200, await r.text()
+    d = await r.json()
+    assert d["groups"] and d["dishes"] and all("share" in g for g in d["groups"])
+    b = await login(saas, 2)
+    assert (await saas.get("/api/tenant/catalog", headers=b)).status == 409       # без компании — нельзя

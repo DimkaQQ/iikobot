@@ -507,7 +507,7 @@ def name_matches(query: str, name: str) -> bool:
 
 
 def _with_aliases(dep: str, aliases: dict[str, str]) -> str:
-    """«PLV 1 - Bogenbai Batyr (его называют: Pasta Bogenbay)» — для маршрутизатора."""
+    """«Ресторан на Абая 10 (его называют: Центр)» — для маршрутизатора."""
     other = [a for a, d in aliases.items() if d == dep]
     return f"{dep} (его называют: {', '.join(other)})" if other else dep
 

@@ -27,10 +27,10 @@ export function onboarding(app, onDone) {
   let step = 1;
   const draw = () => {
     if (step === 1) {
-      shellBox(app, `<h1>Подключите свой ресторан</h1>
+      shellBox(app, `<p class="stepper"><span class="on"></span><span></span> Шаг 1 из 2: о компании</p><h1>Подключите свой ресторан</h1>
         <p>Отчёты, аналитика и ассистент по вашим данным из iiko. ${S.trial_days} дней бесплатно, без карты.</p>
         <div class="form">
-          <label class="field"><span>Название ресторана или сети</span><input id="name" maxlength="80" autocomplete="organization" placeholder="Например: Кафе «Ромашка»" value="${esc(f.name)}"></label>
+          <label class="field"><span>Название ресторана или сети</span><input id="name" maxlength="80" autocomplete="organization" placeholder="Как вас знают гости" value="${esc(f.name)}"></label>
           <label class="field"><span>Телефон или e-mail для связи</span><input id="contact" maxlength="120" autocomplete="tel" placeholder="+7 700 000 00 00" value="${esc(f.contact)}"></label>
           <button class="btn primary full" id="next">${icon('store', 18)}Подключить iiko</button>
           <button class="btn full" id="demo">Сначала посмотреть на демо-данных</button>
@@ -51,11 +51,12 @@ export function onboarding(app, onDone) {
         } catch (er) { toast(er.message, 'error'); done(B); }
       });
     } else {
-      shellBox(app, `<h1>Вход в iiko</h1>
-        <p>Адрес сервера iiko и пользователь, под которым вы заходите в iikoOffice. Лучше создать отдельного пользователя с правом просмотра отчётов.</p>
+      shellBox(app, `<p class="stepper"><span class="on"></span><span class="on"></span> Шаг 2 из 2: подключение iiko</p><h1>Вход в iiko</h1>
+        <p>Те же данные, что при входе в iikoOffice. Лучше завести отдельного пользователя с правом смотреть отчёты.</p>
         <div class="form">
-          <label class="field"><span>Адрес сервера iiko</span><input id="url" inputmode="url" autocomplete="url" placeholder="https://ваш-ресторан.iiko.it" value="${esc(f.iiko_url)}"></label>
-          <label class="field"><span>Логин</span><input id="login" autocomplete="username" value="${esc(f.login)}"></label>
+          <label class="field"><span>Адрес сервера iiko</span><input id="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://название.iiko.it" value="${esc(f.iiko_url)}">
+            <small class="hint">Где посмотреть: в iikoOffice на экране входа, поле «Сервер». Бывает вида название.iiko.it или адрес с портом, например 85.12.34.56:8080.</small></label>
+          <label class="field"><span>Логин iikoOffice</span><input id="login" autocomplete="username" spellcheck="false" value="${esc(f.login)}"></label>
           <label class="field"><span>Пароль</span><input id="password" type="password" autocomplete="current-password" value="${esc(f.password)}"></label>
           <button class="btn ${f.found ? '' : 'primary'} full" id="check">${icon('refresh', 18)}${f.found ? 'Проверить снова' : 'Проверить подключение'}</button>
           ${f.found ? `<div class="field"><span>Какие рестораны подключить</span><div class="chips">${chips('dep', f.found, f.departments)}</div></div>
@@ -161,71 +162,149 @@ export async function subscription(root) {
 }
 
 // ---------------------------------------------------------------- «Компания» (директор)
+// У каждого ресторана свои названия групп и блюд — поэтому группы допродаж и сеты выбираются из списка его iiko,
+// а не вводятся по памяти. Своё значение тоже можно добавить.
+function picker(id, title, hint, options, chosen, placeholder) {
+  return `<div class="field picker" id="${id}">
+    <span>${esc(title)}</span>${hint ? `<p class="hint">${esc(hint)}</p>` : ''}
+    <div class="picker-chosen chips"></div>
+    <input type="search" class="picker-q" placeholder="${esc(placeholder)}" aria-label="${esc(title)}: поиск" autocomplete="off">
+    <div class="picker-list chips"></div>
+  </div>`;
+}
+function bindPicker(root, id, options, chosen) {
+  const box = $(root, '#' + id), sel = [...chosen];
+  const q = $(box, '.picker-q');
+  const draw = () => {
+    const term = q.value.trim().toLowerCase();
+    $(box, '.picker-chosen').innerHTML = sel.length
+      ? sel.map((n) => `<button type="button" class="chip-btn on" data-v="${esc(n)}" aria-label="Убрать ${esc(n)}">${esc(n)}${icon('x', 14)}</button>`).join('')
+      : '<span class="hint">Пока ничего не выбрано</span>';
+    const avail = options.filter((o) => !sel.includes(o.name) && (!term || o.name.toLowerCase().includes(term))).slice(0, term ? 40 : (options.length > 60 ? 8 : 12));
+    const own = term && !options.some((o) => o.name.toLowerCase() === term) && !sel.some((s) => s.toLowerCase() === term);
+    $(box, '.picker-list').innerHTML = avail.map((o) => `<button type="button" class="chip-btn" data-v="${esc(o.name)}">${icon('new', 14)}${esc(o.name)}${o.share != null ? `<small>${String(o.share).replace('.', ',')}%</small>` : ''}</button>`).join('')
+      + (own ? `<button type="button" class="chip-btn" data-own="1" data-v="${esc(q.value.trim())}">${icon('new', 14)}Добавить «${esc(q.value.trim())}»</button>` : '')
+      + (!avail.length && !own ? `<span class="hint">${options.length ? 'Ничего не нашлось' : 'Список из iiko пуст — введите название и нажмите «Добавить»'}</span>` : '');
+  };
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('.chip-btn'); if (!b) return;
+    const v = b.dataset.v;
+    if (b.classList.contains('on')) sel.splice(sel.indexOf(v), 1); else { sel.push(v); if (b.dataset.own) q.value = ''; }
+    haptic('select'); draw();
+  });
+  q.addEventListener('input', draw);
+  draw();
+  return () => sel;
+}
+
 export async function company(root) {
   root.innerHTML = '<header class="page-head"><h1>Компания</h1><p class="finding">Загружаю…</p></header>';
   let C;
   try { C = await api('/api/tenant'); } catch (e) { root.innerHTML = `<header class="page-head"><h1>Компания</h1></header><p class="empty">${esc(e.message)}</p>`; return; }
-  const t = C.tenant, st = C.settings;
+  const t = C.tenant, st = C.settings, deps = t.departments, cur = st.currency || '₸';
   const months = (() => { const d = new Date(state.me.today + 'T00:00:00'); const a = []; for (let i = 0; i < 3; i++) { const x = new Date(d.getFullYear(), d.getMonth() + i, 1); a.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`); } return a; })();
   const monthName = (m) => new Date(m + '-01T00:00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
-  root.innerHTML = `<header class="page-head"><h1>Компания</h1><p class="finding">Настройки видит и меняет только директор.</p></header>
-    <section class="panel form">
+  const aliasesOf = (d) => Object.entries(st.aliases || {}).filter(([, v]) => v === d).map(([k]) => k).join(', ');
+  let month = months[0];
+
+  root.innerHTML = `<header class="page-head"><h1>Компания</h1><p class="finding">Рестораны, планы и что считать допродажей. Меняет только директор.</p></header>
+    <nav class="jump" aria-label="Разделы настроек"><a href="#co-main">Основное</a><a href="#co-plans">Планы</a><a href="#co-menu">Допродажи</a><a href="#co-iiko">iiko</a></nav>
+    <section class="panel form" id="co-main">
       <div class="panel-head"><h2>Основное</h2></div>
-      <label class="field"><span>Название</span><input id="c-name" maxlength="80" value="${esc(t.name)}"></label>
-      <label class="field"><span>Контакт для связи</span><input id="c-contact" maxlength="120" value="${esc(t.contact || '')}"></label>
-      <div class="field"><span>Рестораны</span><div class="chips">${chips('c-dep', C.available_departments, t.departments)}</div></div>
+      <label class="field"><span>Название компании</span><input id="c-name" maxlength="80" autocomplete="organization" value="${esc(t.name)}"></label>
+      <label class="field"><span>Телефон или e-mail для связи</span><input id="c-contact" maxlength="120" value="${esc(t.contact || '')}"></label>
+      <div class="field"><span>Какие рестораны показывать</span><p class="hint">Список подразделений из вашего iiko</p><div class="chips">${chips('c-dep', C.available_departments, deps)}</div></div>
+      <div class="field"><span>Как вы называете рестораны</span><p class="hint">Если в iiko название длинное или служебное, напишите, как его зовут в команде. Ассистент поймёт оба варианта. Через запятую.</p>
+        ${deps.map((d) => `<label class="field alias-row"><span class="alias-dep">${esc(d)}</span><input data-alias="${esc(d)}" maxlength="200" placeholder="Например: Центр, на Абая…" value="${esc(aliasesOf(d))}"></label>`).join('')}</div>
       <div class="field-row">
-        <label class="field"><span>Валюта</span><input id="c-cur" maxlength="5" value="${esc(st.currency)}"></label>
-        <label class="field"><span>Кухня / бар — по</span><select id="c-kb"><option value="DishCategory" ${st.kitchen_bar_field === 'DishCategory' ? 'selected' : ''}>категории блюда</option><option value="CookingPlaceType" ${st.kitchen_bar_field === 'CookingPlaceType' ? 'selected' : ''}>месту приготовления</option></select></label>
+        <label class="field"><span>Валюта</span><input id="c-cur" maxlength="5" value="${esc(cur)}"></label>
+        <label class="field"><span>Кухня и бар — делить по</span><select id="c-kb"><option value="DishCategory" ${st.kitchen_bar_field === 'DishCategory' ? 'selected' : ''}>категории блюда</option><option value="CookingPlaceType" ${st.kitchen_bar_field === 'CookingPlaceType' ? 'selected' : ''}>месту приготовления</option></select></label>
       </div>
     </section>
-    <section class="panel form">
-      <div class="panel-head"><h2>Планы выручки</h2><span class="meta">${esc(st.currency || '₸')} в месяц</span></div>
-      ${months.map((m) => `<div class="field"><span>${esc(monthName(m))}</span><div class="field-row">${t.departments.map((d) => `<label class="field"><span style="font-weight:400">${esc(d)}</span><input type="number" min="0" step="1000" inputmode="numeric" data-plan="${m}" data-dep="${esc(d)}" value="${st.plans?.[m]?.[d] ?? ''}"></label>`).join('')}</div></div>`).join('')}
-      <p class="hint">Нужен для прогноза месяца и «план/факт» в ежедневном отчёте.</p>
+    <section class="panel form" id="co-plans">
+      <div class="panel-head"><h2>План выручки</h2><span class="meta">${esc(cur)} за месяц</span></div>
+      <p class="hint">По плану считаются прогноз месяца, «план/факт» и сколько нужно продавать в день. Можно оставить пустым.</p>
+      <div class="seg" role="group" aria-label="Месяц">${months.map((m) => `<button type="button" data-month="${m}" aria-pressed="${m === month}">${esc(monthName(m))}</button>`).join('')}</div>
+      <div class="plan-rows">${months.map((m) => `<div class="field-row plan-month" data-for="${m}" ${m === month ? '' : 'hidden'}>${deps.map((d) => `<label class="field"><span>${esc(d)}</span><input type="text" inputmode="numeric" data-plan="${m}" data-dep="${esc(d)}" placeholder="Не задан" value="${st.plans?.[m]?.[d] != null ? Math.round(st.plans[m][d]).toLocaleString('ru-RU') : ''}"></label>`).join('')}</div>`).join('')}</div>
+      ${months.length > 1 ? '<button type="button" class="link-btn" id="c-copy">Повторить этот план на следующие месяцы</button>' : ''}
     </section>
-    <section class="panel form">
-      <div class="panel-head"><h2>Допродажи и меню</h2></div>
-      <label class="field"><span>Группы допродаж (по одной в строке)</span><textarea id="c-ug" rows="3" placeholder="Десерты&#10;Напитки">${esc((st.upsell_groups || []).join('\n'))}</textarea></label>
-      <label class="field"><span>Отдельные блюда допродаж</span><textarea id="c-ud" rows="3">${esc((st.upsell_dishes || []).join('\n'))}</textarea></label>
-      <label class="field"><span>Группы сетов / комбо</span><textarea id="c-sg" rows="2">${esc((st.set_groups || []).join('\n'))}</textarea></label>
-      <label class="field"><span>Короткие названия ресторанов (Название в iiko = Как показывать)</span><textarea id="c-al" rows="2" placeholder="PLV 1 - Bogenbai Batyr = Богенбай">${esc(Object.entries(st.aliases || {}).map(([k, v]) => `${k} = ${v}`).join('\n'))}</textarea></label>
-      <div class="field-row">
-        <label class="field"><span>ABC: граница A, %</span><input id="c-a" type="number" min="1" max="99" value="${st.abc_a}"></label>
-        <label class="field"><span>ABC: граница B, %</span><input id="c-b" type="number" min="2" max="100" value="${st.abc_b}"></label>
-      </div>
+    <section class="panel form" id="co-menu">
+      <div class="panel-head"><h2>Допродажи и сеты</h2></div>
+      <p class="hint" id="cat-state">Загружаю группы и блюда из вашего iiko…</p>
+      <div id="pickers"></div>
+      <details class="by-id"><summary>Пороги ABC-анализа</summary>
+        <p class="hint">A — блюда, которые дают первые N% выручки; B — следующие. Обычно 80 и 95.</p>
+        <div class="field-row">
+          <label class="field"><span>Граница A, %</span><input id="c-a" type="number" inputmode="decimal" min="1" max="99" value="${st.abc_a}"></label>
+          <label class="field"><span>Граница B, %</span><input id="c-b" type="number" inputmode="decimal" min="2" max="100" value="${st.abc_b}"></label>
+        </div>
+      </details>
     </section>
-    <div class="actions" style="margin:12px 0"><button class="btn primary" id="c-save">${icon('check', 18)}Сохранить</button></div>
-    ${t.demo ? '<p class="notice"><span>Это демо-компания. Чтобы подключить свой iiko, создайте новую компанию в разделе «Подписка».</span></p>' : `
-    <section class="panel form">
+    <div class="save-bar"><button class="btn primary" id="c-save">${icon('check', 18)}Сохранить изменения</button></div>
+    <section class="panel form" id="co-iiko">
       <div class="panel-head"><h2>Подключение к iiko</h2></div>
-      <label class="field"><span>Адрес сервера</span><input id="i-url" inputmode="url" value="${esc(t.iiko_url || '')}"></label>
-      <label class="field"><span>Логин</span><input id="i-login" autocomplete="off" value="${esc(t.iiko_login || '')}"></label>
+      ${t.demo ? '<p class="notice"><span>Это демо-компания с выдуманными данными. Чтобы увидеть свои цифры, подключите свой iiko в разделе «Подписка» → «Подключить ещё одну компанию».</span></p>' : `
+      <label class="field"><span>Адрес сервера iiko</span><input id="i-url" inputmode="url" autocomplete="url" value="${esc(t.iiko_url || '')}"></label>
+      <label class="field"><span>Логин</span><input id="i-login" autocomplete="username" spellcheck="false" value="${esc(t.iiko_login || '')}"></label>
       <label class="field"><span>Новый пароль</span><input id="i-pass" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять"></label>
-      <div class="actions"><button class="btn" id="i-save">${icon('refresh', 18)}Проверить и сохранить</button></div>
-    </section>`}`;
-  $(root, '#c-save').addEventListener('click', async (e) => { const B = e.currentTarget;
+      <div class="actions"><button class="btn" id="i-save">${icon('refresh', 18)}Проверить и сохранить</button></div>`}
+    </section>`;
+
+  // каталог из iiko — фоном, форма уже работает
+  let getUG = () => st.upsell_groups || [], getUD = () => st.upsell_dishes || [], getSG = () => st.set_groups || [];
+  api('/api/tenant/catalog').catch(() => ({ groups: [], dishes: [], error: 'iiko сейчас не ответил — можно ввести вручную' })).then((cat) => {
+    const box = $(root, '#pickers'); if (!box) return;
+    $(root, '#cat-state').textContent = cat.error || 'Выберите из своего меню: рядом — доля в выручке за 30 дней. Нет в списке — начните вводить и нажмите «Добавить».';
+    box.innerHTML = picker('p-ug', 'Группы допродаж', 'Всё, что продаётся «сверху» основного заказа: например, десерты, напитки, соусы', cat.groups, st.upsell_groups || [], 'Найти группу…')
+      + picker('p-ud', 'Отдельные блюда допродаж', 'Если допродажа — не целая группа, а конкретные позиции', cat.dishes, st.upsell_dishes || [], 'Найти блюдо…')
+      + picker('p-sg', 'Группы сетов и комбо', 'Чтобы считать продажи сетов отдельно', cat.groups, st.set_groups || [], 'Найти группу…');
+    getUG = bindPicker(root, 'p-ug', cat.groups, st.upsell_groups || []);
+    getUD = bindPicker(root, 'p-ud', cat.dishes, st.upsell_dishes || []);
+    getSG = bindPicker(root, 'p-sg', cat.groups, st.set_groups || []);
+  });
+
+  const num = (v) => { const n = Number(String(v).replace(/[^\d.,]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
+  root.querySelectorAll('[data-plan]').forEach((i) => i.addEventListener('blur', () => { const n = num(i.value); if (i.value.trim() && !Number.isNaN(n)) i.value = Math.round(n).toLocaleString('ru-RU'); }));
+  root.querySelectorAll('[data-month]').forEach((b) => b.addEventListener('click', () => {
+    month = b.dataset.month;
+    root.querySelectorAll('[data-month]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    root.querySelectorAll('.plan-month').forEach((x) => { x.hidden = x.dataset.for !== month; });
+  }));
+  $(root, '#c-copy')?.addEventListener('click', () => {
+    const src = [...root.querySelectorAll(`[data-plan="${month}"]`)];
+    for (const m of months.filter((x) => x > month)) src.forEach((i) => { const to = root.querySelector(`[data-plan="${m}"][data-dep="${CSS.escape(i.dataset.dep)}"]`); if (to) to.value = i.value; });
+    toast('План скопирован на следующие месяцы — не забудьте сохранить');
+  });
+
+  $(root, '#c-save').addEventListener('click', async (e) => {
+    const B = e.currentTarget;
     const plans = { ...(st.plans || {}) };
     for (const m of months) {
       const per = {};
-      root.querySelectorAll(`[data-plan="${m}"]`).forEach((i) => { if (i.value !== '') per[i.dataset.dep] = Number(i.value); });
+      for (const i of root.querySelectorAll(`[data-plan="${m}"]`)) {
+        if (!i.value.trim()) continue;
+        const n = num(i.value);
+        if (Number.isNaN(n) || n < 0) { i.focus(); return toast(`План «${i.dataset.dep}» — неотрицательное число`, 'error'); }
+        per[i.dataset.dep] = n;
+      }
       if (Object.keys(per).length) plans[m] = per; else delete plans[m];
     }
     const aliases = {};
-    for (const l of lines($(root, '#c-al').value)) { const [k, ...v] = l.split('='); if (k && v.length) aliases[k.trim()] = v.join('=').trim(); }
+    root.querySelectorAll('[data-alias]').forEach((i) => i.value.split(',').map((x) => x.trim()).filter(Boolean).forEach((a) => { aliases[a] = i.dataset.alias; }));
     busy(B, 'Сохраняю…');
     try {
       await api('/api/tenant', {
         name: $(root, '#c-name').value, contact: $(root, '#c-contact').value, departments: picked(root, 'c-dep'),
         settings: { currency: $(root, '#c-cur').value, kitchen_bar_field: $(root, '#c-kb').value, plans, aliases,
-          upsell_groups: lines($(root, '#c-ug').value), upsell_dishes: lines($(root, '#c-ud').value), set_groups: lines($(root, '#c-sg').value),
+          upsell_groups: getUG(), upsell_dishes: getUD(), set_groups: getSG(),
           abc_a: Number($(root, '#c-a').value), abc_b: Number($(root, '#c-b').value) },
       });
       clearData(); state.me = await api('/api/me'); haptic('success'); toast('Сохранено', 'success');
     } catch (er) { toast(er.message, 'error'); }
     done(B);
   });
-  $(root, '#i-save')?.addEventListener('click', async (e) => { const B = e.currentTarget;
+  $(root, '#i-save')?.addEventListener('click', async (e) => {
+    const B = e.currentTarget;
     busy(B, 'Подключаюсь к iiko…');
     try {
       await api('/api/tenant/iiko', { iiko_url: $(root, '#i-url').value, login: $(root, '#i-login').value, password: $(root, '#i-pass').value });
@@ -305,4 +384,37 @@ export async function admin(root, back) {
     });
   };
   draw();
+}
+
+// ---------------------------------------------------------------- «Первые шаги» на сводке (директору новой компании)
+// Чек-лист вместо инструкции: человек видит, что уже готово и что сделать дальше, и попадает туда одним нажатием.
+export async function firstSteps(view) {
+  const t = state.me.saas?.tenant;
+  if (!t) return;
+  const key = 'iikobot.steps.' + t.id;
+  if (localStorage.getItem(key) === 'hidden') return;
+  let T, A, S;
+  try { [T, A, S] = await Promise.all([api('/api/tenant'), api('/api/access'), api('/api/reports/subscriptions')]); } catch { return; }
+  const month = state.me.today.slice(0, 7);
+  const steps = [
+    ['Подключить iiko', !t.demo, t.demo ? 'Сейчас демо-данные. Подключите свой iiko, чтобы видеть свои цифры' : 'Цифры приходят из вашего iiko', '#/subscription'],
+    ['Позвать команду', A.members.length > 1 || (A.invites || []).length > 0, 'Пригласите управляющих: каждый увидит только свои рестораны', '#/access'],
+    ['Задать план на месяц', Object.keys(T.settings.plans?.[month] || {}).length > 0, 'Появятся прогноз месяца и «план/факт»', '#/company'],
+    ['Отметить допродажи', (T.settings.upsell_groups || []).length + (T.settings.upsell_dishes || []).length > 0, 'Выберите группы из своего меню: увидите допродажи официантов', '#/company'],
+    ['Включить утренний отчёт', (S.subscriptions || []).length > 0, 'Каждое утро цифры за вчера придут в Telegram', '#/reports?tab=mailing'],
+  ];
+  const done = steps.filter((x) => x[1]).length;
+  const here = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
+  if (!view.isConnected || here !== 'overview') return;
+  const box = document.createElement('section');
+  box.className = 'panel onboard-steps' + (done === steps.length ? ' all-done' : '');
+  box.innerHTML = done === steps.length
+    ? `<div class="steps-done">${icon('check', 22)}<div><b>Всё настроено</b><p>Компания готова к работе. Хорошей смены!</p></div><button class="icon-btn" data-hide aria-label="Скрыть">${icon('x', 18)}</button></div>`
+    : `<div class="panel-head"><h2>Первые шаги</h2><span class="meta">${done} из ${steps.length}</span><button class="icon-btn" data-hide aria-label="Скрыть первые шаги">${icon('x', 18)}</button></div>
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${steps.length}" aria-valuenow="${done}"><span style="width:${Math.round(done / steps.length * 100)}%"></span></div>
+      <ol class="step-list">${[...steps.filter((x) => !x[1]), ...steps.filter((x) => x[1])].map(([title, ok, sub, href], i) => `<li class="${ok ? 'ok' : ''}${i > 1 ? ' extra' : ''}"><a href="${href}"><span class="step-mark">${ok ? icon('check', 16) : ''}</span><span><b>${esc(title)}</b><small>${esc(sub)}</small></span>${ok ? '' : `<span class="chev">${icon('chevron', 18)}</span>`}</a></li>`).join('')}</ol>
+      <button class="link-btn steps-more">Все шаги (${steps.length})</button>`;
+  box.querySelector('.steps-more')?.addEventListener('click', (e) => { box.classList.add('open'); e.currentTarget.remove(); });
+  box.querySelector('[data-hide]').addEventListener('click', () => { localStorage.setItem(key, 'hidden'); box.remove(); });
+  view.querySelector('.page-head')?.after(box);
 }

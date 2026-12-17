@@ -331,6 +331,7 @@ class WebApp:
         r.add_get("/api/tenant", self.tenant_get)
         r.add_post("/api/tenant", self.tenant_save)
         r.add_post("/api/tenant/iiko", self.tenant_iiko)
+        r.add_get("/api/tenant/catalog", self.tenant_catalog)
         r.add_post("/api/tenants/switch", self.tenant_switch)
         r.add_get("/api/admin/tenants", self.admin_list)
         r.add_post("/api/admin/tenants/{id}", self.admin_update)
@@ -886,13 +887,22 @@ class WebApp:
 
     async def _probe(self, body: dict, keep_password: str = "") -> tuple[str, str, str, list[str]]:
         from ..saas import check_iiko_url, probe_iiko
-        url = await asyncio.to_thread(check_iiko_url, str(body.get("iiko_url", "")))
+        raw = str(body.get("iiko_url", "")).strip()
+        url = await asyncio.to_thread(check_iiko_url, raw)
         login = str(body.get("login", "")).strip()[:100]
         password = str(body.get("password", ""))[:200] or keep_password
         if not login or not password:
             raise web.HTTPBadRequest(text="Нужны логин и пароль iiko")
-        info = await probe_iiko(url, login, password)
-        return url, login, password, info["departments"]
+        # адрес без https:// — у облачных iiko это https, у своих серверов часто http на порту 8080: пробуем оба
+        urls = [url] + ([url.replace("https://", "http://", 1)] if "://" not in raw else [])
+        for i, u in enumerate(urls):
+            try:
+                info = await probe_iiko(u, login, password)
+                return u, login, password, info["departments"]
+            except ValueError as e:
+                if i == len(urls) - 1 or "Не удалось подключиться" not in str(e):
+                    raise
+        raise web.HTTPBadRequest(text="Не удалось подключиться к iiko")
 
     async def signup_check(self, request: web.Request) -> web.Response:
         """Шаг 1 регистрации: проверить подключение к iiko и показать рестораны."""
@@ -949,6 +959,28 @@ class WebApp:
                                                     ("set_groups", []), ("aliases", {}), ("plans", {}),
                                                     ("abc_a", 80), ("abc_b", 95), ("kitchen_bar_field", "DishCategory"))},
         })
+
+    async def tenant_catalog(self, request: web.Request) -> web.Response:
+        """Группы блюд и блюда из iiko этой компании (за 30 дней, по выручке): настройки — выбором, а не вводом.
+        У каждого ресторана свои названия групп, поэтому список всегда берётся из его iiko."""
+        from ..tools import REVENUE, _dept_filter, _num
+        _, t = self._tenant_director(request)
+        end = date.today() - timedelta(days=1)
+        start = end - timedelta(days=29)
+        flt = _dept_filter(list(t.departments))
+        try:
+            groups = await asyncio.wait_for(self.svc.iiko.olap("SALES", ["DishGroup"], [REVENUE], start, end, flt), 60)
+            dishes = await asyncio.wait_for(self.svc.iiko.olap("SALES", ["DishName"], [REVENUE], start, end, flt), 60)
+        except Exception as e:  # noqa: BLE001 — iiko недоступен: настройки можно ввести вручную
+            log.info("каталог из iiko: %s", e)
+            return web.json_response({"groups": [], "dishes": [], "error": "iiko сейчас не ответил — можно ввести вручную"})
+
+        def top(rows: list[dict], key: str, n: int) -> list[dict[str, Any]]:
+            total = sum(_num(r.get(REVENUE)) for r in rows) or 1
+            out = [{"name": str(r.get(key)), "share": round(_num(r.get(REVENUE)) / total * 100, 1)}
+                   for r in rows if r.get(key)]
+            return sorted(out, key=lambda x: -x["share"])[:n]
+        return web.json_response({"groups": top(groups, "DishGroup", 150), "dishes": top(dishes, "DishName", 400)})
 
     @staticmethod
     def _str_list(v: Any, n: int = 100) -> list[str]:

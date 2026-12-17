@@ -25,7 +25,7 @@ class OrgConfig:
     upsell_dishes: list[str] = field(default_factory=list)
     # группы, позиции которых — сеты/комбо (считаются штуки «шапок» сета)
     set_groups: list[str] = field(default_factory=list)
-    # другие названия ресторанов: «Pasta Bogenbay» → «PLV 1 - Bogenbai Batyr»
+    # другие названия ресторанов: «Центр» → «Ресторан на Абая 10»
     aliases: dict[str, str] = field(default_factory=dict)
     # планы выручки: {"2026-12": {"Ресторан": 60000000}}
     plans: dict[str, dict[str, float]] = field(default_factory=dict)
