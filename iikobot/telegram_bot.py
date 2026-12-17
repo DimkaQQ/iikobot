@@ -138,7 +138,9 @@ class IikoBot:
         return trial_days()
 
     def web_url(self) -> str:
-        return os.getenv("WEB_PUBLIC_URL", "").rstrip("/")
+        """Адрес приложения (на «/» — сайт для клиентов, приложение — на /app)."""
+        base = os.getenv("WEB_PUBLIC_URL", "").rstrip("/")
+        return base + "/app" if base else ""
 
     def app_button(self) -> InlineKeyboardMarkup | None:
         url = self.web_url()
@@ -331,7 +333,7 @@ class IikoBot:
         url = self.web_url()
         if not url.startswith("https://"):
             return []
-        return [InlineKeyboardButton(text="🛠 Конструктор отчётов", web_app=WebAppInfo(url=url + "/#/reports?tab=builder"))]
+        return [InlineKeyboardButton(text="🛠 Конструктор отчётов", web_app=WebAppInfo(url=url + "#/reports?tab=builder"))]
 
     def templates_menu(self, uid: int) -> tuple[str, InlineKeyboardMarkup]:
         ts = self.svc.book.templates(uid)
@@ -957,6 +959,10 @@ class IikoBot:
             if web_runner is not None:
                 await web_runner.cleanup()
             await (self.hub.close() if self.hub is not None else self.svc.close())
+
+    async def send_text(self, chat_id: int, text: str) -> None:
+        """Простое сообщение без разметки (заявки с сайта: текст пишут посетители)."""
+        await self.bot.send_message(chat_id, text[:4000], parse_mode=None, disable_web_page_preview=True)
 
     async def send_document(self, chat_id: int, data: bytes, filename: str, caption: str = "") -> None:
         await self.bot.send_document(chat_id, BufferedInputFile(data, filename), caption=caption[:1000] or None)

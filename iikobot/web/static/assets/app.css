@@ -761,3 +761,5 @@ html.sheet-open, html.sheet-open body { overflow: hidden; }
 .stepper span { width: 28px; height: 4px; border-radius: 999px; background: var(--rule); }
 .stepper span.on { background: var(--accent); }
 .stepper span:last-of-type { margin-right: 6px; }
+.topbar #period-btn { flex: none; }
+.topbar #scope { flex: 1 1 auto; max-width: max-content; }

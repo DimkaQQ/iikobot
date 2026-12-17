@@ -16,6 +16,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -289,8 +290,12 @@ class WebApp:
     def _build(self) -> web.Application:
         app = web.Application(client_max_size=MAX_AUDIO + 1024 * 1024, middlewares=[self._errors, self._guard])
         r = app.router
-        r.add_get("/", self.index)
+        r.add_get("/", self.home)
         r.add_get("/app", self.index)
+        r.add_get("/app/", self.index)
+        r.add_get("/site/brand/", self.brand_page)
+        r.add_get("/api/site", self.site_info)
+        r.add_post("/api/lead", self.lead)
         r.add_get("/sw.js", self.service_worker)
         r.add_get("/manifest.webmanifest", self.manifest)
         r.add_get("/api/config", self.config)
@@ -336,6 +341,7 @@ class WebApp:
         r.add_get("/api/admin/tenants", self.admin_list)
         r.add_post("/api/admin/tenants/{id}", self.admin_update)
         r.add_static("/assets/", STATIC / "assets", append_version=False)
+        r.add_static("/site/", STATIC / "site", append_version=False)
 
         async def hide_server(_req, resp):       # не сообщаем версии Python/aiohttp
             resp.headers["Server"] = "iikobot"
@@ -419,6 +425,89 @@ class WebApp:
     async def index(self, request: web.Request) -> web.Response:
         html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__V__", self.version)
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
+    def landing_enabled(self) -> bool:
+        """Сайт для клиентов на «/» (приложение — на /app). По умолчанию — в режиме сервиса; SITE_LANDING=true/false."""
+        v = os.getenv("SITE_LANDING", "").strip().lower()
+        return v in ("1", "true", "yes") if v else self.hub is not None
+
+    async def home(self, request: web.Request) -> web.Response:
+        if not self.landing_enabled():
+            return await self.index(request)
+        html = (STATIC / "site" / "index.html").read_text(encoding="utf-8").replace("__V__", self.version)
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
+    async def brand_page(self, request: web.Request) -> web.Response:
+        html = (STATIC / "site" / "brand.html").read_text(encoding="utf-8").replace("__V__", self.version)
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
+    @staticmethod
+    def site_contacts() -> dict[str, str]:
+        """Контакты студии для сайта — задаются в .env (пустые не показываются)."""
+        keys = {"telegram": "SITE_TELEGRAM", "whatsapp": "SITE_WHATSAPP", "phone": "SITE_PHONE", "email": "SITE_EMAIL",
+                "instagram": "SITE_INSTAGRAM"}
+        return {k: os.getenv(v, "").strip()[:80] for k, v in keys.items() if os.getenv(v, "").strip()}
+
+    async def site_info(self, request: web.Request) -> web.Response:
+        from ..saas import plans, trial_days
+        public = [{"id": k, **{f: v.get(f) for f in ("title", "price", "features")}}
+                  for k, v in plans().items() if v.get("public", True) and v.get("price")]
+        return web.json_response({"plans": public, "trial_days": trial_days(), "contacts": self.site_contacts(),
+                                  "bot": getattr(self.bot, "username", "") or ""},
+                                 headers={"Cache-Control": "public, max-age=300"})
+
+    async def lead(self, request: web.Request) -> web.Response:
+        """Заявка с сайта: сохраняем в data/leads.jsonl и сразу пишем владельцу в Telegram."""
+        ip = self.client_ip(request)
+        lim = self.limits.setdefault("lead", RateLimit(int(os.getenv("SITE_LEADS_PER_MIN", "3"))))
+        day = self.limits.setdefault("lead_day", RateLimit(int(os.getenv("SITE_LEADS_PER_DAY", "10")), window=86400))
+        if not lim.hit("ip:" + ip) or not day.hit("ip:" + ip):
+            raise web.HTTPTooManyRequests(text="Слишком много заявок — напишите нам напрямую")
+        try:
+            b = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="Неверный запрос")
+        if not isinstance(b, dict):
+            raise web.HTTPBadRequest(text="Неверный запрос")
+        clean = lambda k, n: " ".join(str(b.get(k, "") or "").split())[:n]
+        name, contact, rest = clean("name", 80), clean("contact", 120), clean("restaurant", 120)
+        message = str(b.get("message", "") or "").strip()[:1000]
+        if b.get("website"):                     # поле-ловушка: люди его не видят, боты заполняют
+            return web.json_response({"ok": True})
+        if not name:
+            raise web.HTTPBadRequest(text="Напишите, как к вам обращаться")
+        if len(re.sub(r"[^0-9a-zA-Z@]", "", contact)) < 5:
+            raise web.HTTPBadRequest(text="Оставьте телефон или Telegram")
+        rec = {"ts": int(time.time()), "name": name, "contact": contact, "restaurant": rest, "message": message, "ip": ip}
+        path = (self.hub.root if self.hub is not None else Path(os.getenv("SAAS_DATA", "data"))) / "leads.jsonl"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError as e:
+            log.warning("заявка не сохранена: %s", e)
+        text = ("📩 Заявка с сайта\n"
+                f"Имя: {name}\nКонтакт: {contact}" + (f"\nРесторан: {rest}" if rest else "")
+                + (f"\n\n{message}" if message else ""))
+        sent = 0
+        send = getattr(self.bot, "send_text", None)
+        if send is not None:
+            for uid in sorted(self._lead_recipients()):
+                try:
+                    await send(uid, text)
+                    sent += 1
+                except Exception as e:  # noqa: BLE001 — один недоступный получатель не мешает остальным
+                    log.warning("заявка: не отправить %s: %s", uid, e)
+        self._security(f"заявка с сайта ({ip}), доставлено в Telegram: {sent}")
+        return web.json_response({"ok": True})
+
+    def _lead_recipients(self) -> set[int]:
+        ids = {int(x) for x in os.getenv("SITE_LEADS_TO", "").replace(" ", "").split(",") if x.strip().lstrip("-").isdigit()}
+        if not ids and self.hub is not None:
+            ids = set(self.hub.admins)
+        if not ids:
+            ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x.strip().isdigit()}
+        return ids
 
     async def service_worker(self, request: web.Request) -> web.Response:
         js = (STATIC / "sw.js").read_text(encoding="utf-8").replace("__V__", self.version)

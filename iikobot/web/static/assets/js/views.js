@@ -372,7 +372,12 @@ export async function waiters(root) {
     rid = d.result_id;
     const rows = d.официанты || [];
     $(root, '#ug').textContent = d.группы_допродаж?.length ? `допродажи: ${d.группы_допродаж.join(', ').toLowerCase()}` : '';
-    if (rows.length) {
+    const hasUpsell = d.группы_допродаж?.length && rows.some((r) => r['допродажи_доля_выручки_%'] != null);
+    if (rows.length && !hasUpsell) {
+      // допродажи не настроены (у каждого ресторана свои группы) — говорим о выручке и подсказываем, где включить
+      const top = [...rows].sort((a, b) => (b.выручка || 0) - (a.выручка || 0))[0];
+      $(root, '#lead').innerHTML = `Больше всех продал <b>${esc(top.официант)}</b>: ${fmt.money(top.выручка)}. ${state.me.saas?.director ? '<a href="#/company">Отметьте группы допродаж</a>, чтобы видеть, кто лучше допродаёт.' : 'Чтобы видеть допродажи, директор отмечает их группы в настройках.'}`;
+    } else if (rows.length) {
       const best = [...rows].sort((a, b) => (b['допродажи_доля_выручки_%'] || 0) - (a['допродажи_доля_выручки_%'] || 0));
       $(root, '#lead').innerHTML = `Лучше всех допродаёт <b>${esc(best[0].официант)}</b> — ${fmt.pct(best[0]['допродажи_доля_выручки_%'])} выручки; меньше всех — ${esc(best.at(-1).официант)}, ${fmt.pct(best.at(-1)['допродажи_доля_выручки_%'])}.`;
     }

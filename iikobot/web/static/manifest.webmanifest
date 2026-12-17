@@ -4,7 +4,7 @@
   "description": "Сводка, продажи, команда, касса, склад, отчёты и ассистент по данным iiko",
   "lang": "ru",
   "id": "/",
-  "start_url": "/#/overview",
+  "start_url": "/app#/overview",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
@@ -17,8 +17,8 @@
     { "src": "/assets/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Сводка", "url": "/#/overview" },
-    { "name": "Ассистент", "url": "/#/assistant" },
-    { "name": "Отчёты", "url": "/#/reports" }
+    { "name": "Сводка", "url": "/app#/overview" },
+    { "name": "Ассистент", "url": "/app#/assistant" },
+    { "name": "Отчёты", "url": "/app#/reports" }
   ]
 }
