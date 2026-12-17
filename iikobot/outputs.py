@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import os
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 # ---------------------------------------------------------------- таблицы из результата
@@ -129,6 +131,55 @@ class SheetsNotConfigured(RuntimeError):
     pass
 
 
+def sheets_log(event: dict[str, Any]) -> None:
+    """Журнал всех записей в Google Таблицы: logs/sheets_writes.log (JSON по строке)."""
+    Path("logs").mkdir(exist_ok=True)
+    with open("logs/sheets_writes.log", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"), **event},
+                           ensure_ascii=False, default=str) + "\n")
+
+
+MONTHS_NOM = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь",
+              "Ноябрь", "Декабрь"]
+DATE_FORMATS = ["%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d.%m"]
+
+
+def _col_index(letters: str) -> int:
+    n = 0
+    for ch in letters.strip().upper():
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def _same_day(cell: Any, day: date, formats: list[str]) -> bool:
+    s = str(cell or "").strip()
+    if not s:
+        return False
+    for f in formats:
+        try:
+            d = datetime.strptime(s, f).date()
+        except ValueError:
+            continue
+        if f == "%d.%m":
+            return (d.day, d.month) == (day.day, day.month)
+        return d == day
+    return s.isdigit() and int(s) == day.day          # в строке/колонке просто число месяца
+
+
+def pulse_sheet_name(cfg: dict[str, Any], dep: str, day: date) -> str | None:
+    """Имя листа для ресторана ("" — итого по всем): [pulse.sheets] или шаблон sheet = "{restaurant} {month}"."""
+    sheets = cfg.get("sheets") or {}
+    if dep in sheets:
+        name = str(sheets[dep])
+    elif not dep:
+        name = str(cfg.get("total_sheet") or "")
+    else:
+        name = str(cfg.get("sheet") or "")
+    if not name:
+        return None
+    return name.format(restaurant=dep, month=MONTHS_NOM[day.month - 1], month_num=f"{day.month:02d}", year=day.year)
+
+
 class SheetsExporter:
     """Пишет отчёты в Google Таблицы через сервисный аккаунт.
 
@@ -206,7 +257,78 @@ class SheetsExporter:
             ws.columns_auto_resize(0, width)
         except Exception:
             pass
+        sheets_log({"type": "export", "spreadsheet": sh.id, "sheet": ws.title, "rows": len(values), "cols": width})
         return f"{sh.url}#gid={ws.id}"
+
+    # ---------------------------------------------------------- автозаполнение «Пульса»
+    async def fill_pulse(self, cfg: dict[str, Any], day: date, values: dict[str, dict[str, Any]],
+                         dry_run: bool = False) -> dict[str, Any]:
+        return await asyncio.to_thread(self._fill_pulse_sync, cfg, day, values, dry_run)
+
+    def _fill_pulse_sync(self, cfg: dict[str, Any], day: date, values: dict[str, dict[str, Any]],
+                         dry_run: bool) -> dict[str, Any]:
+        """Пишет значения в существующую таблицу, не трогая оформление: только значения в ячейки по карте.
+        Ячейки с формулами НЕ перезаписываются. Каждое изменение (было → стало) — в журнал."""
+        sid = str(cfg.get("spreadsheet_id") or "")
+        if not (self.key_file and sid):
+            raise SheetsNotConfigured("«Пульс» не настроен: нужны GOOGLE_SERVICE_ACCOUNT_FILE и [pulse] spreadsheet_id")
+        if self._gc is None:
+            import gspread
+            self._gc = gspread.service_account(filename=self.key_file)
+        sh = self._gc.open_by_key(sid)
+        layout = str(cfg.get("layout") or "rows")          # rows: даты в колонке; columns: даты в строке
+        fmts = [str(cfg["date_format"])] if cfg.get("date_format") else DATE_FORMATS
+        mapping = {str(k): str(v) for k, v in (cfg.get("columns" if layout == "rows" else "rows") or {}).items()}
+        if not mapping:
+            raise SheetsNotConfigured("В [pulse] нет карты: [pulse.columns] (колонка = показатель) "
+                                      "или [pulse.rows] (строка = показатель)")
+        report: dict[str, Any] = {"день": day.isoformat(), "записано": [], "пропущено": [], "листы": []}
+        for dep, vals in values.items():
+            name = pulse_sheet_name(cfg, dep, day)
+            if not name:
+                continue
+            ws = sh.worksheet(name)
+            if layout == "rows":
+                dcol = _col_index(str(cfg.get("date_column") or "A"))
+                pos = next((i for i, v in enumerate(ws.col_values(dcol), 1) if _same_day(v, day, fmts)), None)
+            else:
+                drow = int(cfg.get("date_row") or 1)
+                pos = next((i for i, v in enumerate(ws.row_values(drow), 1) if _same_day(v, day, fmts)), None)
+            if pos is None:
+                report["пропущено"].append({"лист": name, "причина": f"нет строки/колонки с датой {day:%d.%m.%Y}"})
+                continue
+            cells = []
+            for key, metric in mapping.items():
+                a1 = f"{key.upper()}{pos}" if layout == "rows" else f"{_col(pos)}{int(key)}"
+                if metric not in vals or vals[metric] is None:
+                    report["пропущено"].append({"лист": name, "ячейка": a1, "показатель": metric, "причина": "нет данных"})
+                    continue
+                cells.append((a1, metric, vals[metric]))
+            if not cells:
+                continue
+            old = ws.batch_get([a1 for a1, _, _ in cells], value_render_option="FORMULA")
+            updates = []
+            for (a1, metric, new), cur in zip(cells, old):
+                was = cur[0][0] if cur and cur[0] else ""
+                if isinstance(was, str) and was.startswith("="):
+                    report["пропущено"].append({"лист": name, "ячейка": a1, "показатель": metric, "причина": "формула"})
+                    continue
+                new = round(float(new), 2) if isinstance(new, (int, float)) else new
+                try:
+                    same = float(str(was).replace(" ", "").replace(",", ".")) == float(new)
+                except (TypeError, ValueError):
+                    same = str(was) == str(new)
+                if same:
+                    continue
+                updates.append({"range": a1, "values": [[new]]})
+                rec = {"лист": name, "ячейка": a1, "показатель": metric, "было": was, "стало": new}
+                report["записано"].append(rec)
+                if not dry_run:
+                    sheets_log({"type": "pulse", "spreadsheet": sid, "day": day.isoformat(), **rec})
+            if updates and not dry_run:
+                ws.batch_update(updates, value_input_option="RAW")      # только значения: формат ячеек не меняется
+            report["листы"].append(name)
+        return report
 
 
 def _col(n: int) -> str:

@@ -144,7 +144,8 @@ class DemoIiko:
                     deleted = rnd.choice(["DELETED_WITH_WRITEOFF", "DELETED_WITHOUT_WRITEOFF"])
                 rows.append({
                     "Department": dep, "DishName": dish, "DishGroup": grp, "DishCategory": cat,
-                    "OrderWaiter.Name": waiter, "Cashier": "Орлова Ирина" if dep in self.deps else "Чужой Кассир", "HourOpen": f"{hour:02d}",
+                    "OrderWaiter.Name": waiter, "OrderWaiter.Id": (self.emp_by_name.get(waiter) or {}).get("id", waiter),
+                    "UniqOrderId.Id": oid, "DishType": "DISH", "Cashier": "Орлова Ирина" if dep in self.deps else "Чужой Кассир", "HourOpen": f"{hour:02d}",
                     "DayOfWeekOpen": f"{d.isoweekday()}. " + ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница",
                                                                "Суббота", "Воскресенье"][d.weekday()],
                     "OpenDate.Typed": d.isoformat(), "PayTypes": pay, "OrderType": otype,
@@ -158,7 +159,8 @@ class DemoIiko:
         return tuple(rows)
 
     # ------------------------------------------------------------ OLAP (строго, как iiko)
-    STRING_FIELDS = ["Department", "DishName", "DishGroup", "DishCategory", "OrderWaiter.Name", "Cashier", "HourOpen",
+    STRING_FIELDS = ["Department", "DishName", "DishGroup", "DishCategory", "OrderWaiter.Name", "OrderWaiter.Id",
+                     "UniqOrderId.Id", "DishType", "Cashier", "HourOpen",
                      "DayOfWeekOpen", "OpenDate.Typed", "PayTypes", "OrderType", "OrderDiscount.Type",
                      "DeletedWithWriteoff", "OrderDeleted"]
     AMOUNT_FIELDS = [("DishSumInt", "Сумма без скидки"), ("DishDiscountSumInt", "Сумма со скидкой"),

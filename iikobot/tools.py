@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import operator
 import re
 from dataclasses import dataclass, field
@@ -18,6 +19,8 @@ from .config import OrgConfig
 from .iiko_client import IikoClient, IikoError
 
 # Стандартные поля OLAP-отчёта по продажам iiko
+log = logging.getLogger(__name__)
+
 REVENUE = "DishDiscountSumInt"        # Сумма со скидкой (выручка)
 GROSS = "DishSumInt"                  # Сумма без скидки
 DISCOUNT = "DiscountSum"              # Сумма скидки
@@ -143,7 +146,7 @@ def _pct_change(cur: float, prev: float) -> float | None:
 def resolve_departments(ctx: ToolContext, requested: list[str] | None) -> list[str]:
     """Какие подразделения реально запрашивать. Пусто = без фильтра (только если доступ не ограничен)."""
     allowed = ctx.org.allowed_departments
-    req = [d for d in (requested or []) if d]
+    req = [ctx.org.canonical(d) for d in (requested or []) if d]
     if not req:
         # По умолчанию — свой ресторан; если он не задан — все разрешённые.
         return [ctx.org.restaurant] if ctx.org.restaurant else list(allowed)
@@ -367,14 +370,25 @@ async def menu_abc(ctx: ToolContext, args: dict) -> dict:
             it["фудкост_%"] = _div(cost * 100, rev)
         items.append(it)
 
+    a_lim = float(args.get("abc_a") or ctx.org.abc_a)
+    b_lim = float(args.get("abc_b") or ctx.org.abc_b)
+    if not 0 < a_lim < b_lim <= 100:
+        raise ToolInputError("Пороги ABC: 0 < A < B ≤ 100, например 80 и 95")
+    by_group = bool(args.get("by_group"))
+
     def classify(metric: str, label: str) -> None:
-        total = sum(max(i[metric], 0) for i in items)
-        acc = 0.0
-        for i in sorted(items, key=lambda x: x[metric], reverse=True):
-            share = max(i[metric], 0) / total * 100 if total else 0
-            i[f"доля_{metric}_%"] = _r(share)
-            i[label] = "A" if acc < 80 else "B" if acc < 95 else "C"
-            acc += share
+        pools: dict[Any, list] = {}
+        for i in items:
+            pools.setdefault(i["группа"] if by_group else None, []).append(i)
+        for pool in pools.values():
+            total = sum(max(i[metric], 0) for i in pool)
+            acc = 0.0
+            for i in sorted(pool, key=lambda x: x[metric], reverse=True):
+                share = max(i[metric], 0) / total * 100 if total else 0
+                i[f"доля_{metric}_%"] = _r(share)
+                i[label] = "A" if acc < a_lim else "B" if acc < b_lim else "C"
+                acc += share
+                i[f"накопительная_доля_{metric}_%"] = _r(acc)
 
     classify("выручка", "ABC_выручка")
     classify("продано_шт", "ABC_количество")
@@ -391,8 +405,11 @@ async def menu_abc(ctx: ToolContext, args: dict) -> dict:
         "source": "iiko OLAP: продажи (SALES) по блюдам, ABC-анализ",
         "период": f"{d1} — {d2}",
         "подразделения": depts or "все",
-        "метод": "A — блюда, дающие первые 80% показателя, B — следующие 15%, C — последние 5%. "
-                 "Класс: буквы по выручке, количеству" + (", прибыли" if has_cost else ""),
+        "метод": f"Блюда сортируются по показателю, накопительная доля — сумма долей сверху вниз. "
+                 f"A — пока накопительная доля до этого блюда меньше {a_lim:g}%, B — меньше {b_lim:g}%, C — остальные"
+                 + (" (внутри каждой группы меню)" if by_group else "")
+                 + ". Класс: буквы по выручке, количеству" + (", прибыли" if has_cost else ""),
+        "пороги": {"A": a_lim, "B": b_lim},
         "блюд_по_классам": dict(sorted(counts.items())),
         "всего_блюд": len(items),
         "показано": min(limit, len(items)),
@@ -436,59 +453,557 @@ async def deleted_items(ctx: ToolContext, args: dict) -> dict:
     }
 
 
+# показатели рейтинга официантов: ключ → (название, поле строки). Веса — org.toml [waiter_weights]
+WAITER_SCORE = {
+    "revenue_per_shift": ("выручка за смену", "выручка_на_смену"),
+    "avg_check": ("средний чек", "средний_чек"),
+    "upsell_qty": ("допродажи, шт", "допродажи_шт"),
+    "upsell_share": ("доля чеков с допродажами", "доля_чеков_с_допродажами_%"),
+    "upsell_revenue": ("выручка допродаж", "допродажи_выручка"),
+    "upsell_per_check": ("допродаж на чек", "допродажи_шт_на_чек"),
+    "revenue": ("выручка", "выручка_со_скидкой"),
+}
+MIN_CHECKS_FOR_RATING = 20      # меньше чеков — в рейтинг не попадает (мало данных для сравнения)
+
+
+async def _attendance_shifts(ctx: ToolContext, deps: list[dict], d1: date, d2: date) -> dict[str, int]:
+    """Число явок (рабочих смен) по id сотрудника, начавшихся в периоде. Нет доступа — пусто."""
+    out: dict[str, int] = {}
+    for dep in deps:
+        try:
+            _, _, data = await ctx.iiko.call(
+                "GET", f"/employees/attendance/department/{dep['id']}",
+                [("from", d1.isoformat()), ("to", d2.isoformat())])
+        except Exception as e:          # нет прав на явки — смены посчитаем по дням с продажами
+            log.info("явки недоступны: %s", e)
+            return {}
+        att = data.get("attendances") if isinstance(data, dict) else None
+        for a in _listify(att.get("attendance") if isinstance(att, dict) else None):
+            start = _dt(a.get("dateFrom"))
+            if start and d1 <= start.date() <= d2:
+                out[a.get("employeeId")] = out.get(a.get("employeeId"), 0) + 1
+    return out
+
+
+def _upsell_filters(ctx: ToolContext, args: dict) -> list[dict]:
+    """Фильтры справочника допродаж: группы и отдельные позиции (в OLAP это два запроса — «или»)."""
+    groups = list(args.get("upsell_groups") or ctx.org.upsell_groups)
+    dishes = list(args.get("upsell_dishes") or ctx.org.upsell_dishes)
+    out = []
+    if groups:
+        out.append({"DishGroup": {"filterType": "IncludeValues", "values": groups}})
+    if dishes:
+        out.append({"DishName": {"filterType": "IncludeValues", "values": dishes}})
+    return out
+
+
 async def waiter_performance(ctx: ToolContext, args: dict) -> dict:
+    """Эффективность официантов по фактическим продажам: смены, чеки, средний чек, допродажи по справочнику,
+    кухня/бар, динамика к прошлому периоду, сравнение со средним по команде и рейтинг с весами."""
     d1, d2 = _period(args)
     depts = resolve_departments(ctx, args.get("departments"))
-    groups = list(args.get("upsell_groups") or ctx.org.upsell_groups)
-    waiter = GROUPINGS["waiter"]
+    waiter, wid = GROUPINGS["waiter"], "OrderWaiter.Id"
+    flt = _dept_filter(depts)
     aggs, missing = await _available(ctx, "SALES", [REVENUE, QTY, CHECKS, GUESTS, DISCOUNT])
-    rows = await ctx.iiko.olap("SALES", [waiter], aggs, d1, d2, _dept_filter(depts))
+    cols = await ctx.iiko.olap_columns("SALES")
+    has_id = wid in cols
+    rows = await ctx.iiko.olap("SALES", [waiter] + ([wid] if has_id else []), aggs, d1, d2, flt)
 
-    upsell: dict[str, dict[str, float]] = {}
-    if groups:
-        f = {**_dept_filter(depts), "DishGroup": {"filterType": "IncludeValues", "values": groups}}
-        for r in await ctx.iiko.olap("SALES", [waiter], [REVENUE, QTY], d1, d2, f):
-            upsell[r.get(waiter)] = {"rev": _num(r.get(REVENUE)), "qty": _num(r.get(QTY))}
+    # допродажи: строки заказов с позициями из справочника (группы ИЛИ позиции), без двойного счёта
+    ufl = _upsell_filters(ctx, args)
+    upsell_lines: dict[tuple, dict] = {}
+    if ufl:
+        dims = [waiter, "UniqOrderId.Id", "DishName"] if "UniqOrderId.Id" in cols else [waiter, "DishName"]
+        for f in ufl:
+            for r in await ctx.iiko.olap("SALES", dims, [REVENUE, QTY], d1, d2, {**flt, **f}):
+                upsell_lines[tuple(r.get(d) for d in dims)] = r
+    up: dict[str, dict] = {}
+    for key, r in upsell_lines.items():
+        u = up.setdefault(key[0], {"rev": 0.0, "qty": 0.0, "orders": set(), "items": {}})
+        u["rev"] += _num(r.get(REVENUE))
+        u["qty"] += _num(r.get(QTY))
+        if len(key) == 3:
+            u["orders"].add(key[1])
+        u["items"][key[-1]] = u["items"].get(key[-1], 0.0) + _num(r.get(QTY))
+
+    # кухня / бар (по категории блюда или месту приготовления — настройка kitchen_bar_field)
+    kb_field = ctx.org.kitchen_bar_field if ctx.org.kitchen_bar_field in cols else None
+    kb: dict[str, dict[str, float]] = {}
+    if kb_field:
+        for r in await ctx.iiko.olap("SALES", [waiter, kb_field], [REVENUE], d1, d2, flt):
+            kb.setdefault(r.get(waiter), {})[str(r.get(kb_field) or "—")] = _num(r.get(REVENUE))
+
+    # смены: явки из iiko по id сотрудника; нет явок — дни, в которые у официанта были продажи
+    deps_rec = await _allowed_department_records(ctx, args.get("departments"))
+    shifts_by_id = await _attendance_shifts(ctx, deps_rec, d1, d2) if has_id else {}
+    days: dict[str, int] = {}
+    for r in await ctx.iiko.olap("SALES", [waiter, GROUPINGS["day"]], [REVENUE], d1, d2, flt):
+        if _num(r.get(REVENUE)):
+            days[r.get(waiter)] = days.get(r.get(waiter), 0) + 1
+
+    # прошлый период — для динамики
+    p1, p2 = _prev_period(d1, d2)
+    prev = {r.get(waiter): r for r in await ctx.iiko.olap("SALES", [waiter], [REVENUE, CHECKS], p1, p2, flt)}
 
     out = []
     for r in rows:
         name = r.get(waiter)
         rev, checks, guests, qty = (_num(r.get(k)) for k in (REVENUE, CHECKS, GUESTS, QTY))
-        item = {
+        sh = shifts_by_id.get(r.get(wid)) or days.get(name) or 0
+        item: dict[str, Any] = {
             "официант": name,
             "выручка_со_скидкой": _r(rev),
             "чеков": int(checks),
             "гостей": int(guests),
+            "смен": sh,
+            "выручка_на_смену": _div(rev, sh),
+            "чеков_на_смену": _div(checks, sh),
             "средний_чек": _div(rev, checks),
             "выручка_на_гостя": _div(rev, guests),
             "блюд_на_чек": _div(qty, checks),
             "скидки": _r(_num(r.get(DISCOUNT))),
         }
-        if groups:
-            u = upsell.get(name, {"rev": 0.0, "qty": 0.0})
+        if ufl:
+            u = up.get(name, {"rev": 0.0, "qty": 0.0, "orders": set(), "items": {}})
             item["допродажи_выручка"] = _r(u["rev"])
             item["допродажи_шт"] = _r(u["qty"])
             item["допродажи_доля_выручки_%"] = _div(u["rev"] * 100, rev)
             item["допродажи_шт_на_чек"] = _div(u["qty"], checks)
+            if u["orders"]:
+                item["чеков_с_допродажами"] = len(u["orders"])
+                item["доля_чеков_с_допродажами_%"] = _div(len(u["orders"]) * 100, checks)
+            item["допродажи_на_смену"] = _div(u["rev"], sh)
+            item["_up_items"] = u["items"]
+        if kb_field:
+            k = kb.get(name, {})
+            for cat, v in sorted(k.items(), key=lambda x: -x[1])[:4]:
+                item[f"выручка_{cat}"] = _r(v)
+        pr = prev.get(name)
+        if pr:
+            item["выручка_прошлый_период"] = _r(_num(pr.get(REVENUE)))
+            item["изменение_выручки_%"] = _pct_change(rev, _num(pr.get(REVENUE)))
+            item["изменение_ср_чека_%"] = _pct_change(_div(rev, checks) or 0, _div(_num(pr.get(REVENUE)), _num(pr.get(CHECKS))) or 0)
         out.append(item)
+
+    # средние по команде — на чек и на смену, а не «на человека»: нельзя сравнивать по общей выручке
+    # команда — официанты с 20+ чеками: курьеры агрегаторов и случайные продажи не размывают среднее
+    core = [x for x in out if x["чеков"] >= MIN_CHECKS_FOR_RATING] or out
+    team_rev = sum(x["выручка_со_скидкой"] for x in core)
+    team_checks = sum(x["чеков"] for x in core)
+    team_shifts = sum(x["смен"] for x in core)
+    team: dict[str, Any] = {"выручка_на_смену": _div(team_rev, team_shifts), "средний_чек": _div(team_rev, team_checks)}
+    if ufl:
+        tu_qty = sum(x.get("допродажи_шт") or 0 for x in core)
+        tu_orders = sum(x.get("чеков_с_допродажами") or 0 for x in core)
+        team.update({"допродажи_шт_на_чек": _div(tu_qty, team_checks),
+                     "доля_чеков_с_допродажами_%": _div(tu_orders * 100, team_checks) if tu_orders else None,
+                     "допродажи_на_смену": _div(sum(x.get("допродажи_выручка") or 0 for x in core), team_shifts)})
+        team_items: dict[str, float] = {}
+        for x in core:
+            for it, q in (x.get("_up_items") or {}).items():
+                team_items[it] = team_items.get(it, 0.0) + q
+
+    # рейтинг: каждый показатель делится на лучший в команде, умножается на вес; мало чеков — вне рейтинга
+    weights = {k: v for k, v in (ctx.org.waiter_weights or {}).items() if k in WAITER_SCORE} or \
+        {"revenue_per_shift": 1, "avg_check": 1, "upsell_per_check": 1, "upsell_share": 1, "upsell_revenue": 1}
+    rated = [x for x in out if x["чеков"] >= MIN_CHECKS_FOR_RATING]
+    for k in list(weights):
+        if not any(x.get(WAITER_SCORE[k][1]) for x in rated):
+            weights.pop(k)                         # показателя нет в данных (например, нет справочника допов)
+    wsum = sum(weights.values()) or 1
+    best = {k: max((x.get(WAITER_SCORE[k][1]) or 0) for x in rated) if rated else 0 for k in weights}
+    for x in rated:
+        x["рейтинг_баллы"] = _r(sum(w * (x.get(WAITER_SCORE[k][1]) or 0) / best[k] for k, w in weights.items()
+                                    if best[k]) / wsum * 100)
+    rated.sort(key=lambda x: -x["рейтинг_баллы"])
+    for i, x in enumerate(rated, 1):
+        x["место"] = i
+
+    # сильные и слабые стороны — только по фактическим продажам, относительно среднего по команде
+    def vs_team(x: dict, field: str) -> float | None:
+        t = team.get(field)
+        return (x.get(field) or 0) / t * 100 - 100 if t else None
+    labels = {"выручка_на_смену": "выручка за смену", "средний_чек": "средний чек",
+              "допродажи_шт_на_чек": "допродажи на чек", "доля_чеков_с_допродажами_%": "доля чеков с допродажами",
+              "допродажи_на_смену": "допродажи за смену"}
+    for x in out:
+        if x["чеков"] < MIN_CHECKS_FOR_RATING:
+            continue
+        strong, weak = [], []
+        for f, title in labels.items():
+            v = vs_team(x, f)
+            if v is None:
+                continue
+            if v >= 15:
+                strong.append(f"{title} на {v:.0f}% выше среднего")
+            elif v <= -15:
+                weak.append(f"{title} на {-v:.0f}% ниже среднего")
+        x["сильные_стороны"] = strong
+        x["слабые_стороны"] = weak
+        if ufl and team_checks:
+            mine = x.get("_up_items") or {}
+            rel = []
+            for it, tq in team_items.items():
+                t_rate, m_rate = tq / team_checks, mine.get(it, 0.0) / x["чеков"]
+                if tq >= 5:
+                    rel.append((it, m_rate / t_rate if t_rate else 0, mine.get(it, 0.0)))
+            x["лучше_других_продаёт"] = [f"{it} ({q:.0f} шт)" for it, k, q in sorted(rel, key=lambda t: -t[1]) if k >= 1.3][:3]
+            x["почти_не_продаёт"] = [it for it, k, q in sorted(rel, key=lambda t: t[1]) if k <= 0.3][:3]
+    for x in out:
+        x.pop("_up_items", None)
+
     out.sort(key=lambda x: x["выручка_со_скидкой"], reverse=True)
     tot = _sum_rows(rows, aggs)
     result = {
-        "source": "iiko OLAP: продажи (SALES) по официантам заказа",
+        "source": "iiko OLAP: продажи (SALES) по официантам заказа; смены — явки iiko (нет явок — дни с продажами)",
         "период": f"{d1} — {d2}",
+        "сравнение_с": f"{p1} — {p2}",
         "подразделения": depts or "все",
-        "группы_допродаж": groups or "не заданы",
+        "справочник_допродаж": {"группы": list(args.get("upsell_groups") or ctx.org.upsell_groups),
+                                "позиции": list(args.get("upsell_dishes") or ctx.org.upsell_dishes)} if ufl else "не задан",
         "итого": {
             "выручка_со_скидкой": _r(tot.get(REVENUE, 0)),
             "чеков": int(tot.get(CHECKS, 0)),
             "средний_чек": _div(tot.get(REVENUE, 0), tot.get(CHECKS, 0)),
-            "допродажи_выручка": _r(sum(u["rev"] for u in upsell.values())) if groups else None,
+            "допродажи_выручка": _r(sum(u["rev"] for u in up.values())) if ufl else None,
         },
+        "среднее_по_команде": team,
+        "рейтинг": {"веса": weights, "показатели": {k: WAITER_SCORE[k][0] for k in weights},
+                    "правило": f"каждый показатель / лучший в команде × вес, сумма в баллах из 100; "
+                               f"меньше {MIN_CHECKS_FOR_RATING} чеков — вне рейтинга"},
         "официанты": out,
+        "примечание_допродажи": "Анализ по оформленным продажам: что гостю предлагали, iiko не хранит",
     }
     if missing:
         result["примечание"] = f"На этом сервере iiko нет полей: {', '.join(missing)}"
     return result
+
+
+def _month_bounds(d: date) -> tuple[date, date]:
+    m1 = d.replace(day=1)
+    return m1, (m1.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+
+
+async def daily_report(ctx: ToolContext, args: dict) -> dict:
+    """Ежедневный отчёт по ТЗ: по каждому ресторану и итого — выручка, план/факт, чеки, гости, средний чек,
+    себестоимость, валовая прибыль, кухня/бар, категории, допродажи, сеты, возвраты; сравнение с прошлым днём,
+    тем же днём прошлой недели, тем же периодом прошлого месяца и планом; главные изменения; рейтинг официантов."""
+    day = _date(args.get("date"), "date") if args.get("date") else date.today() - timedelta(days=1)
+    depts = resolve_departments(ctx, args.get("departments"))
+    flt = _dept_filter(depts)
+    aggs, _ = await _available(ctx, "SALES", [REVENUE, GROSS, DISCOUNT, QTY, CHECKS, GUESTS, COST])
+    cols = await ctx.iiko.olap_columns("SALES")
+    m1, m2 = _month_bounds(day)
+    pm1, pm2 = _month_bounds(m1 - timedelta(days=1))
+    pmd = min(pm1 + timedelta(days=day.day - 1), pm2)          # тот же период прошлого месяца: 1–N число
+    periods = {"день": (day, day), "прошлый_день": (day - timedelta(days=1),) * 2,
+               "неделю_назад": (day - timedelta(days=7),) * 2, "месяц": (m1, day), "прошлый_месяц": (pm1, pmd)}
+
+    async def by_dep(a: date, b: date) -> tuple[dict, dict[str, dict]]:
+        rows = await ctx.iiko.olap("SALES", ["Department"], aggs, a, b, flt)
+        per = {r.get("Department"): r for r in rows}
+        return _sum_rows(rows, aggs), per
+
+    raw = {k: await by_dep(*v) for k, v in periods.items()}
+
+    def m(row: dict | None) -> dict[str, Any]:
+        x = _metrics(row or {}, True)
+        if "себестоимость" in x:
+            x["валовая_прибыль"] = _r(x["выручка_со_скидкой"] - x["себестоимость"])
+        return x
+
+    # кухня/бар, категории (день и неделю назад — для главных изменений), возвраты
+    kb_field = ctx.org.kitchen_bar_field if ctx.org.kitchen_bar_field in cols else None
+    kb: dict[str, dict[str, float]] = {}
+    if kb_field:
+        for r in await ctx.iiko.olap("SALES", ["Department", kb_field], [REVENUE], day, day, flt):
+            kb.setdefault(r.get("Department"), {})[str(r.get(kb_field) or "—")] = _num(r.get(REVENUE))
+    cat_field = "DishGroup"
+    cats: dict[str, dict[str, dict[str, float]]] = {"день": {}, "неделю_назад": {}}
+    for k in cats:
+        a, b = periods[k]
+        for r in await ctx.iiko.olap("SALES", ["Department", cat_field], [REVENUE], a, b, flt):
+            dd = cats[k].setdefault(r.get("Department"), {})
+            dd[str(r.get(cat_field) or "—")] = dd.get(str(r.get(cat_field) or "—"), 0.0) + _num(r.get(REVENUE))
+    returns: dict[str, float] = {}
+    if "DishReturnSum" in cols and cols["DishReturnSum"].get("aggregationAllowed"):
+        for r in await ctx.iiko.olap("SALES", ["Department"], ["DishReturnSum"], day, day, flt):
+            returns[r.get("Department")] = _num(r.get("DishReturnSum"))
+
+    # допродажи по справочнику (группы ИЛИ позиции, без двойного счёта) и сеты
+    up: dict[str, dict[str, Any]] = {}
+    ufl = _upsell_filters(ctx, args)
+    if ufl:
+        dims = ["Department", "UniqOrderId.Id", "DishName"] if "UniqOrderId.Id" in cols else ["Department", "DishName"]
+        lines: dict[tuple, dict] = {}
+        for f in ufl:
+            for r in await ctx.iiko.olap("SALES", dims, [REVENUE, QTY], day, day, {**flt, **f}):
+                lines[tuple(r.get(d) for d in dims)] = r
+        for key, r in lines.items():
+            u = up.setdefault(key[0], {"rev": 0.0, "qty": 0.0, "orders": set()})
+            u["rev"] += _num(r.get(REVENUE))
+            u["qty"] += _num(r.get(QTY))
+            if len(key) == 3:
+                u["orders"].add(key[1])
+    sets: dict[str, float] = {}
+    if ctx.org.set_groups:
+        sf = {**flt, "DishGroup": {"filterType": "IncludeValues", "values": list(ctx.org.set_groups)}}
+        if "DishType" in cols:                   # шапка комбо — блюдо, состав — модификаторы
+            sf["DishType"] = {"filterType": "IncludeValues", "values": ["DISH"]}
+        for r in await ctx.iiko.olap("SALES", ["Department"], [QTY], day, day, sf):
+            sets[r.get("Department")] = _num(r.get(QTY))
+
+    def block(dep: str | None) -> dict[str, Any]:
+        pick = (lambda k: raw[k][0]) if dep is None else (lambda k: raw[k][1].get(dep))
+        names = depts if dep is None else [dep]
+        cur = m(pick("день"))
+        out: dict[str, Any] = {**cur}
+        for k in ("прошлый_день", "неделю_назад"):
+            p = m(pick(k))
+            out[k] = {x: p.get(x) for x in ("выручка_со_скидкой", "чеков", "средний_чек", "гостей", "фудкост_%")}
+            out[f"изменение_к_{k}_%"] = {x: _pct_change(cur.get(x) or 0, p.get(x) or 0)
+                                          for x in ("выручка_со_скидкой", "чеков", "средний_чек", "гостей")}
+        mt, pm = m(pick("месяц")), m(pick("прошлый_месяц"))
+        out["с_начала_месяца"] = _r(mt["выручка_со_скидкой"])
+        out["прошлый_месяц_тот_же_период"] = _r(pm["выручка_со_скидкой"])
+        out["изменение_месяца_%"] = _pct_change(mt["выручка_со_скидкой"], pm["выручка_со_скидкой"])
+        plan = ctx.org.plan_for(day.strftime("%Y-%m"), names)
+        if plan:
+            ndays = (m2 - m1).days + 1
+            out["план_месяца"] = _r(plan)
+            out["план_дня"] = _r(plan / ndays)
+            out["выполнение_плана_дня_%"] = _div(cur["выручка_со_скидкой"] * ndays * 100, plan)
+            out["план_на_сегодня_нарастающим"] = _r(plan * day.day / ndays)
+            out["выполнение_плана_месяца_%"] = _div(mt["выручка_со_скидкой"] * 100, plan)
+            out["к_плану_нарастающим"] = _r(mt["выручка_со_скидкой"] - plan * day.day / ndays)
+        rev = cur["выручка_со_скидкой"]
+        sel = names if dep is None else [dep]
+        if kb_field:
+            agg: dict[str, float] = {}
+            for d in sel:
+                for k, v in kb.get(d, {}).items():
+                    agg[k] = agg.get(k, 0.0) + v
+            out["кухня_бар"] = {k: {"выручка": _r(v), "доля_%": _div(v * 100, rev)}
+                                for k, v in sorted(agg.items(), key=lambda x: -x[1])}
+        now_c: dict[str, float] = {}
+        was_c: dict[str, float] = {}
+        for d in sel:
+            for k, v in cats["день"].get(d, {}).items():
+                now_c[k] = now_c.get(k, 0.0) + v
+            for k, v in cats["неделю_назад"].get(d, {}).items():
+                was_c[k] = was_c.get(k, 0.0) + v
+        out["категории"] = [{"категория": k, "выручка": _r(v), "доля_%": _div(v * 100, rev)}
+                            for k, v in sorted(now_c.items(), key=lambda x: -x[1])]
+        deltas = sorted(((k, now_c.get(k, 0.0) - was_c.get(k, 0.0)) for k in set(now_c) | set(was_c)),
+                        key=lambda x: x[1])
+        out["главные_изменения_к_неделе_назад"] = {
+            "рост": [{"категория": k, "на_сумму": _r(v)} for k, v in reversed(deltas[-3:]) if v > 0],
+            "падение": [{"категория": k, "на_сумму": _r(v)} for k, v in deltas[:3] if v < 0],
+        }
+        if ufl:
+            urev = sum(up.get(d, {}).get("rev", 0.0) for d in sel)
+            uqty = sum(up.get(d, {}).get("qty", 0.0) for d in sel)
+            orders = sum(len(up.get(d, {}).get("orders", ())) for d in sel)
+            out["допродажи"] = {"выручка": _r(urev), "шт": _r(uqty), "доля_выручки_%": _div(urev * 100, rev)}
+            if orders:
+                out["допродажи"]["чеков_с_допродажами"] = orders
+                out["допродажи"]["доля_чеков_%"] = _div(orders * 100, cur.get("чеков") or 0)
+        if ctx.org.set_groups:
+            out["сетов_шт"] = _r(sum(sets.get(d, 0.0) for d in sel))
+        if returns:
+            out["возвраты"] = _r(sum(returns.get(d, 0.0) for d in sel))
+        return out
+
+    total = block(None)
+    per = {d: block(d) for d in depts} if len(depts) > 1 else {}
+    try:
+        wp = await waiter_performance(ctx, {"date_from": day.isoformat(), "date_to": day.isoformat(),
+                                            "departments": depts})
+        waiters = [{k: w.get(k) for k in ("официант", "место", "рейтинг_баллы", "выручка_со_скидкой", "чеков",
+                                          "средний_чек", "доля_чеков_с_допродажами_%", "допродажи_выручка")}
+                   for w in wp.get("официанты") or []]
+    except Exception as e:
+        log.info("официанты для ежедневного отчёта: %s", e)
+        waiters = []
+    warnings = []
+    if day >= date.today():
+        warnings.append("День ещё не закончился — данные неполные, это не итог.")
+    for d in depts:
+        if not (raw["день"][1].get(d) or {}).get(REVENUE):
+            warnings.append(f"Нет продаж по «{d}» за день — проверьте, закрыта ли смена и выгружены ли данные.")
+    return {
+        "source": "iiko OLAP: продажи (SALES), без удалённых заказов",
+        "день": day.isoformat(),
+        "сравнение": {k: f"{a} — {b}" if a != b else a.isoformat() for k, (a, b) in periods.items() if k != "день"},
+        "подразделения": depts,
+        "итого": total,
+        "по_ресторанам": per or None,
+        "официанты": waiters,
+        "предупреждения": warnings,
+        "данные_полные": not warnings,
+    }
+
+
+PULSE_METRICS = {
+    "выручка": "выручка со скидкой за день",
+    "план_дня": "план месяца / дней в месяце",
+    "выполнение_плана_дня_%": "выручка / план дня × 100",
+    "с_начала_месяца": "выручка с 1-го числа по день отчёта",
+    "выполнение_плана_месяца_%": "выручка с начала месяца / план месяца × 100",
+    "чеков": "число чеков (заказов)",
+    "средний_чек": "выручка / чеков",
+    "гостей": "число гостей",
+    "выручка_на_гостя": "выручка / гостей",
+    "себестоимость": "себестоимость проданного",
+    "фудкост_%": "себестоимость / выручка × 100",
+    "валовая_прибыль": "выручка − себестоимость",
+    "скидки": "сумма скидок",
+    "кухня": "выручка категории «Кухня» (поле kitchen_bar_field)",
+    "бар": "выручка категории «Бар»",
+    "допродажи": "выручка позиций из справочника допродаж",
+    "допродажи_%": "допродажи / выручка × 100",
+    "чеков_с_допродажами_%": "чеков с допродажами / чеков × 100",
+    "сетов": "продано сетов/комбо, шт",
+    "возвраты": "сумма возвратов",
+}
+
+
+def pulse_values(block: dict[str, Any]) -> dict[str, Any]:
+    """Плоские показатели дня для «Пульса» из блока daily_report."""
+    kb = {k.casefold(): v.get("выручка") for k, v in (block.get("кухня_бар") or {}).items()}
+    u = block.get("допродажи") or {}
+    out = {
+        "выручка": block.get("выручка_со_скидкой"), "план_дня": block.get("план_дня"),
+        "выполнение_плана_дня_%": block.get("выполнение_плана_дня_%"), "с_начала_месяца": block.get("с_начала_месяца"),
+        "выполнение_плана_месяца_%": block.get("выполнение_плана_месяца_%"), "чеков": block.get("чеков"),
+        "средний_чек": block.get("средний_чек"), "гостей": block.get("гостей"),
+        "выручка_на_гостя": block.get("выручка_на_гостя"), "себестоимость": block.get("себестоимость"),
+        "фудкост_%": block.get("фудкост_%"), "валовая_прибыль": block.get("валовая_прибыль"),
+        "скидки": block.get("скидки"), "кухня": kb.get("кухня"), "бар": kb.get("бар"),
+        "допродажи": u.get("выручка"), "допродажи_%": u.get("доля_выручки_%"),
+        "чеков_с_допродажами_%": u.get("доля_чеков_%"), "сетов": block.get("сетов_шт"), "возвраты": block.get("возвраты"),
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+async def fill_pulse(ctx: ToolContext, args: dict) -> dict:
+    """Заполняет Google-таблицу «Пульс» показателями закрытого дня. Неполные данные не пишутся."""
+    if ctx.sheets is None:
+        raise ToolInputError("Google Таблицы не подключены")
+    if not ctx.org.raw_api:
+        raise ToolInputError("Заполнять «Пульс» может только директор")
+    if not ctx.org.pulse:
+        raise ToolInputError("«Пульс» не настроен: добавьте раздел [pulse] в org.toml")
+    day = _date(args.get("date"), "date") if args.get("date") else date.today() - timedelta(days=1)
+    if day >= date.today():
+        raise ToolInputError("День ещё не закрыт — в «Пульс» пишутся только итоговые данные")
+    rep = await daily_report(ctx, {"date": day.isoformat(), "departments": args.get("departments")})
+    if rep.get("предупреждения") and not args.get("force"):
+        raise ToolInputError("Не записал — данные неполные: " + " ".join(rep["предупреждения"]))
+    values = {"": pulse_values(rep["итого"])}
+    per = rep.get("по_ресторанам") or {}
+    if per:
+        values.update({d: pulse_values(b) for d, b in per.items()})
+    elif rep["подразделения"]:
+        values[rep["подразделения"][0]] = values[""]
+    res = await ctx.sheets.fill_pulse(ctx.org.pulse, day, values, dry_run=bool(args.get("dry_run")))
+    return {"source": "iiko OLAP → Google Таблица «Пульс»", **res,
+            "журнал": "logs/sheets_writes.log", "пробный_запуск": bool(args.get("dry_run"))}
+
+
+def _quantile(vals: list[float], q: float) -> float:
+    v = sorted(vals)
+    if not v:
+        return 0.0
+    k = (len(v) - 1) * q
+    lo, hi = int(k), min(int(k) + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (k - lo)
+
+
+async def month_forecast(ctx: ToolContext, args: dict) -> dict:
+    """План/факт и прогноз выручки на конец месяца. Факт — закрытые дни (по вчера), сегодня — в прогнозе.
+    Каждый оставшийся день оценивается по тем же дням недели за последние 6 недель:
+    консервативный — 25-й процентиль, оптимистичный — 75-й, базовый — среднее медианы и двух последних недель."""
+    today = _date(args.get("today"), "today") if args.get("today") else date.today()
+    month = str(args.get("month") or today.strftime("%Y-%m"))
+    try:
+        m1 = date.fromisoformat(month + "-01")
+    except ValueError:
+        raise ToolInputError("month: формат ГГГГ-ММ")
+    m2 = (m1.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    depts = resolve_departments(ctx, args.get("departments"))
+    if not depts:
+        raise ToolInputError("Не заданы рестораны")
+    last_closed = min(today - timedelta(days=1), m2)
+    hist_from = min(m1, today - timedelta(days=42))
+    dims = ["Department", GROUPINGS["day"]]
+    rows = await ctx.iiko.olap("SALES", dims, [REVENUE], hist_from, max(last_closed, hist_from), _dept_filter(depts)) \
+        if last_closed >= hist_from else []
+    by_day: dict[str, dict[date, float]] = {d: {} for d in depts}
+    for r in rows:
+        dd = date.fromisoformat(str(r.get(GROUPINGS["day"]))[:10])
+        by_day.setdefault(r.get("Department"), {})[dd] = _num(r.get(REVENUE))
+
+    remaining = [m1 + timedelta(days=i) for i in range((m2 - m1).days + 1) if m1 + timedelta(days=i) > last_closed]
+    passed = max(0, (min(last_closed, m2) - m1).days + 1) if last_closed >= m1 else 0
+
+    def one(dep_days: dict[date, float], plan: float | None) -> dict[str, Any]:
+        fact = sum(v for d, v in dep_days.items() if m1 <= d <= last_closed)
+        cons = base = opt = 0.0
+        for d in remaining:
+            same = [dep_days.get(d - timedelta(weeks=k), 0.0) for k in range(1, 7)
+                    if d - timedelta(weeks=k) <= last_closed and d - timedelta(weeks=k) >= hist_from]
+            same = [v for v in same if v > 0] or [0.0]
+            # для дней дальше недели — те же недели истории (смещение по 7 дней от последнего закрытого)
+            cons += _quantile(same, 0.25)
+            recent = same[:2]
+            base += (_quantile(same, 0.5) + sum(recent) / len(recent)) / 2
+            opt += _quantile(same, 0.75)
+        out: dict[str, Any] = {
+            "факт": _r(fact),
+            "прошло_дней": passed,
+            "осталось_дней": len(remaining),
+            "в_среднем_за_день": _div(fact, passed),
+            "прогноз": {"консервативный": _r(fact + cons), "базовый": _r(fact + base), "оптимистичный": _r(fact + opt)},
+        }
+        if plan:
+            out["план"] = _r(plan)
+            out["выполнение_%"] = _div(fact * 100, plan)
+            out["прогноз_выполнения_%"] = {k: _div(v * 100, plan) for k, v in out["прогноз"].items()}
+            out["отклонение_от_плана"] = {k: _r(v - plan) for k, v in out["прогноз"].items()}
+            out["нужно_в_день"] = _div(max(0.0, plan - fact), len(remaining)) if remaining else None
+        return out
+
+    per = {}
+    for d in depts:
+        per[d] = one(by_day.get(d, {}), ctx.org.plan_for(month, [d]))
+    total_days: dict[date, float] = {}
+    for d in depts:
+        for k, v in by_day.get(d, {}).items():
+            total_days[k] = total_days.get(k, 0.0) + v
+    total = one(total_days, ctx.org.plan_for(month, depts))
+    # прошлый год — тот же месяц целиком, если история есть
+    try:
+        ly1 = m1.replace(year=m1.year - 1)
+        ly2 = (ly1.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        ly = sum(_num(r.get(REVENUE)) for r in await ctx.iiko.olap("SALES", ["Department"], [REVENUE], ly1, ly2,
+                                                                     _dept_filter(depts)))
+        if ly:
+            total["тот_же_месяц_год_назад"] = _r(ly)
+    except Exception as e:                  # истории за прошлый год может не быть — это не ошибка
+        log.info("прошлый год недоступен: %s", e)
+    return {
+        "source": "iiko OLAP: выручка по дням; прогноз — по тем же дням недели за 6 недель",
+        "месяц": month,
+        "факт_по": last_closed.isoformat() if passed else "нет закрытых дней",
+        "подразделения": depts,
+        "итого": total,
+        "по_ресторанам": per if len(depts) > 1 else None,
+        "план_задан": total.get("план") is not None,
+        "метод": "Факт — закрытые дни по вчера. Каждый оставшийся день (включая сегодня) — по тем же дням недели "
+                 "за 6 прошлых недель: консервативный — 25-й процентиль, оптимистичный — 75-й, "
+                 "базовый — среднее медианы и двух последних недель. Нужно в день = (план − факт) / осталось дней.",
+    }
 
 
 async def olap_report(ctx: ToolContext, args: dict) -> dict:
@@ -1080,6 +1595,31 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
         }, "required": ["date_from", "date_to"]},
     }, waiter_performance),
     ({
+        "name": "daily_report",
+        "description": "Ежедневный отчёт за один день по каждому ресторану и итого: выручка, план/факт и % плана (дня и с начала месяца), чеки, средний чек, гости, себестоимость и валовая прибыль, кухня/бар, категории, допродажи, сеты, возвраты; сравнение с прошлым днём, тем же днём прошлой недели, тем же периодом прошлого месяца; главные изменения; рейтинг официантов.",
+        "input_schema": {"type": "object", "properties": {
+            **_DEPTS,
+            "date": {"type": "string", "description": "День ГГГГ-ММ-ДД, по умолчанию вчера"},
+        }},
+    }, daily_report),
+    ({
+        "name": "fill_pulse",
+        "description": "Заполнить Google-таблицу «Пульс» показателями закрытого дня (по ресторанам и итого) по карте из настроек [pulse]. Формулы и оформление не трогает, каждое изменение пишет в журнал. Неполные данные не записывает. dry_run — показать, что будет записано, без записи.",
+        "input_schema": {"type": "object", "properties": {
+            **_DEPTS,
+            "date": {"type": "string", "description": "День ГГГГ-ММ-ДД, по умолчанию вчера"},
+            "dry_run": {"type": "boolean"},
+        }},
+    }, fill_pulse),
+    ({
+        "name": "month_forecast",
+        "description": "План/факт и прогноз выручки на конец месяца: факт с начала месяца, % плана, три сценария прогноза (консервативный/базовый/оптимистичный), перевыполнение/недовыполнение, сколько нужно в среднем в день до плана. План берётся из настроек.",
+        "input_schema": {"type": "object", "properties": {
+            **_DEPTS,
+            "month": {"type": "string", "description": "Месяц ГГГГ-ММ, по умолчанию текущий"},
+        }},
+    }, month_forecast),
+    ({
         "name": "olap_report",
         "description": "Произвольный OLAP-отчёт iiko (как в iikoOffice): SALES (продажи), TRANSACTIONS (проводки: списания, закупки, инвентаризации, движение по складам), DELIVERIES (доставка). Имена полей бери ТОЛЬКО из list_olap_fields. Используй, когда готовых инструментов не хватает.",
         "input_schema": {"type": "object", "properties": {
@@ -1132,11 +1672,14 @@ TOOL_SPECS: list[tuple[dict, Callable[[ToolContext, dict], Awaitable[dict]]]] = 
     }, store_balances),
     ({
         "name": "menu_abc",
-        "description": "ABC-анализ меню за период: классы A/B/C по выручке, количеству и валовой прибыли (если в iiko есть себестоимость), фудкост по блюдам, список худших позиций. Для вопросов «что убрать из меню», «какие блюда тянут выручку».",
+        "description": "ABC-анализ меню за период (с накопительной долей, настраиваемыми порогами, по группам): классы A/B/C по выручке, количеству и валовой прибыли (если в iiko есть себестоимость), фудкост по блюдам, список худших позиций. Для вопросов «что убрать из меню», «какие блюда тянут выручку».",
         "input_schema": {"type": "object", "properties": {
             **_PERIOD, **_DEPTS,
             "dish_groups": {"type": "array", "items": {"type": "string"}},
             "limit": {"type": "integer"},
+            "abc_a": {"type": "number", "description": "Порог A в % (по умолчанию из настроек, обычно 80)"},
+            "abc_b": {"type": "number", "description": "Порог B в % (по умолчанию из настроек, обычно 95)"},
+            "by_group": {"type": "boolean", "description": "Считать ABC внутри каждой группы (категории) меню"},
         }, "required": ["date_from", "date_to"]},
     }, menu_abc),
     ({

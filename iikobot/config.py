@@ -5,6 +5,7 @@ import os
 import time
 import tomllib
 from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -20,6 +21,22 @@ class OrgConfig:
     group_name: str = ""
     allowed_departments: list[str] = field(default_factory=list)
     upsell_groups: list[str] = field(default_factory=list)
+    # справочник допродаж: кроме групп — отдельные блюда/модификаторы по названию
+    upsell_dishes: list[str] = field(default_factory=list)
+    # группы, позиции которых — сеты/комбо (считаются штуки «шапок» сета)
+    set_groups: list[str] = field(default_factory=list)
+    # другие названия ресторанов: «Pasta Bogenbay» → «PLV 1 - Bogenbai Batyr»
+    aliases: dict[str, str] = field(default_factory=dict)
+    # планы выручки: {"2026-12": {"Ресторан": 60000000}}
+    plans: dict[str, dict[str, float]] = field(default_factory=dict)
+    # ABC: граница A и A+B накопительной доли, %
+    abc_a: float = 80.0
+    abc_b: float = 95.0
+    # веса рейтинга официантов (для мотивации)
+    waiter_weights: dict[str, float] = field(default_factory=dict)
+    # по какому полю iiko делить на кухню и бар: DishCategory (Кухня/Бар) или CookingPlaceType
+    kitchen_bar_field: str = "DishCategory"
+    pulse: dict[str, Any] = field(default_factory=dict)     # автозаполнение Google-таблицы «Пульс»
     currency: str = "₸"
     # прямые запросы к любому методу API iiko (iiko_api_call): только при доступе ко всей сети —
     # у управляющего выключено, иначе через них можно увидеть чужой ресторан (зарплаты, смены и т.п.)
@@ -41,9 +58,31 @@ class OrgConfig:
             group_name=data.get("group", {}).get("name", ""),
             allowed_departments=list(data.get("access", {}).get("allowed_departments", [])),
             upsell_groups=list(data.get("analysis", {}).get("upsell_groups", [])),
+            upsell_dishes=list(data.get("analysis", {}).get("upsell_dishes", [])),
+            set_groups=list(data.get("analysis", {}).get("set_groups", [])),
+            aliases={str(k): str(v) for k, v in (data.get("aliases") or {}).items()},
+            plans={str(m): {str(d): float(v) for d, v in (deps or {}).items()}
+                   for m, deps in (data.get("plans") or {}).items() if isinstance(deps, dict)},
+            abc_a=float(data.get("analysis", {}).get("abc_a", 80)),
+            abc_b=float(data.get("analysis", {}).get("abc_b", 95)),
+            waiter_weights={str(k): float(v) for k, v in (data.get("waiter_weights") or {}).items()},
+            kitchen_bar_field=str(data.get("analysis", {}).get("kitchen_bar_field", "DishCategory")),
+            pulse=dict(data.get("pulse") or {}),
             # CURRENCY в .env важнее org.toml
             currency=os.getenv("CURRENCY", "").strip() or me.get("currency", "₸"),
         )
+
+    def canonical(self, name: str) -> str:
+        """Название ресторана как в iiko: по псевдониму (без учёта регистра) или как есть."""
+        n = str(name or "").strip()
+        low = {k.casefold(): v for k, v in self.aliases.items()}
+        return low.get(n.casefold(), n)
+
+    def plan_for(self, month: str, deps: list[str]) -> float | None:
+        """План выручки на месяц «ГГГГ-ММ» по ресторанам; None — плана нет хотя бы для одного."""
+        p = {self.canonical(k): v for k, v in (self.plans.get(month) or {}).items()}
+        vals = [p.get(d) for d in deps]
+        return sum(vals) if vals and all(v is not None for v in vals) else None
 
     def describe(self) -> str:
         lines = [f"Пользователь: {self.role}. Валюта: {self.currency}."]
@@ -67,11 +106,15 @@ class OrgConfig:
                 + ", ".join(f"«{d}»" for d in self.allowed_departments)
                 + ". Данные других подразделений не запрашивай."
             )
-        if self.upsell_groups:
+        if self.aliases:
+            lines.append("Рестораны называют и так: " + "; ".join(f"«{a}» = «{d}»" for a, d in self.aliases.items()) + ".")
+        if self.upsell_groups or self.upsell_dishes:
             lines.append(
-                "Группы блюд, которые считаются допродажами: "
-                + ", ".join(f"«{g}»" for g in self.upsell_groups) + "."
+                "Допродажи (справочник): группы " + (", ".join(f"«{g}»" for g in self.upsell_groups) or "—")
+                + (("; позиции " + ", ".join(f"«{d}»" for d in self.upsell_dishes)) if self.upsell_dishes else "") + "."
             )
+        if self.set_groups:
+            lines.append("Сеты/комбо — позиции групп: " + ", ".join(f"«{g}»" for g in self.set_groups) + ".")
         return "\n".join(lines)
 
 

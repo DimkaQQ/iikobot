@@ -139,6 +139,13 @@ GUIDE: dict[str, dict[str, Any]] = {
                   "почему меньше гостей"],
         "не_путать": "«Почему» не про выручку/чеки/гостей (почему большой фудкост, почему ушёл повар) — other.",
     },
+    "forecast": {
+        "что": "План/факт месяца и прогноз выручки на конец месяца (три сценария), сколько нужно в день до плана.",
+        "фразы": ["выполним план?", "прогноз на месяц", "сколько до плана", "план факт", "какой прогноз выручки",
+                  "сколько надо делать в день"],
+        "не_путать": "Советы, как выполнить план — other.",
+        "период": "месяц: date_from — 1-е число месяца, date_to — сегодня (для прошлого месяца — его последний день)",
+    },
     "template": {
         "что": "Сохранённый шаблон отчёта из конструктора — по его названию из списка «шаблоны отчётов».",
         "фразы": ["пришли мой отчёт «Бар по часам»", "шаблон официанты за неделю", "отчёт выручка по дням за месяц"],
@@ -151,7 +158,7 @@ GUIDE: dict[str, dict[str, Any]] = {
 
 # Чего готовые отчёты не умеют — такой вопрос целиком уходит полному ассистенту (intent other).
 OTHER_CASES = [
-    "советы, «что делать», «как поднять», прогнозы и планы",
+    "советы, «что делать», «как поднять»",
     "графики, таблицы, выгрузка в Excel/Google Таблицы",
     "изменение чего-либо в iiko (цены, меню, стоп-лист)",
     "конкретный товар на складе, поставки, накладные, инвентаризация, себестоимость продукта",
@@ -184,6 +191,7 @@ EXAMPLES: list[tuple[str, list[dict[str, Any]]]] = [
     ("какой десерт больше всего берут в штуках за неделю", [{"intent": "dishes", "date_from": "2026-03-11",
                                                              "date_to": "2026-03-17", "item": "Десерты"}]),
     ("какой день недели у нас самый слабый", [{"intent": "weekdays", "date_from": "2026-02-18", "date_to": "2026-03-17"}]),
+    ("выполним план в этом месяце?", [{"intent": "forecast", "date_from": "2026-03-01", "date_to": "2026-03-18"}]),
     ("что убрать из меню", [{"intent": "abc", "date_from": "2026-02-16", "date_to": "2026-03-17"}]),
     ("кто на смене и есть ли минус на складе", [
         {"intent": "on_shift", "date_from": "2026-03-18", "date_to": "2026-03-18"},
@@ -498,6 +506,12 @@ def name_matches(query: str, name: str) -> bool:
     return all(any(w.startswith(stem(t)) or (len(w) >= 3 and t.startswith(stem(w))) for w in words) for t in toks)
 
 
+def _with_aliases(dep: str, aliases: dict[str, str]) -> str:
+    """«PLV 1 - Bogenbai Batyr (его называют: Pasta Bogenbay)» — для маршрутизатора."""
+    other = [a for a, d in aliases.items() if d == dep]
+    return f"{dep} (его называют: {', '.join(other)})" if other else dep
+
+
 def resolve_name(query: str, names: list[str]) -> tuple[str | None, list[str]]:
     """Ближайшее настоящее название: точное → по началам слов → похожее по звучанию (ошибки распознавания).
     Возвращает (единственное подходящее или None, все кандидаты)."""
@@ -689,7 +703,8 @@ class QuickAnswers:
             today=today.isoformat(), weekday=WEEKDAYS[today.weekday()], calendar=calendar_text(today),
             restaurant=self.org.restaurant or "—",
             chain=", ".join(self.org.chain_departments) or "—",
-            deps=", ".join(self.org.allowed_departments or self.org.chain_departments) or "—", prev=prev_txt)
+            deps=", ".join(_with_aliases(d, self.org.aliases)
+                           for d in (self.org.allowed_departments or self.org.chain_departments)) or "—", prev=prev_txt)
         # справочник и названия меняются редко — кэшируются (чтение из кэша в 10 раз дешевле); дата — после них
         system = [{"type": "text", "text": ROUTER_GUIDE},
                   {"type": "text", "text": self._names_block(), "cache_control": {"type": "ephemeral"}},
@@ -807,7 +822,7 @@ class QuickAnswers:
         "cash": "💵 Кассовые смены", "stock": "📦 Минусовые остатки на складе", "deleted": "🗑 Удаления блюд",
         "on_shift": "🧑‍🍳 Кто сейчас на смене", "paytypes": "💳 Оплаты по типам", "weekdays": "📅 Выручка по дням недели",
         "discounts": "🏷 Скидки", "abc": "🔤 ABC-анализ меню", "dish": "🍽 Блюдо", "waiter": "👤 Сотрудник",
-        "why": "📉 Почему изменилась выручка", "template": "📋 Шаблон",
+        "why": "📉 Почему изменилась выручка", "template": "📋 Шаблон", "forecast": "🎯 План и прогноз месяца",
     }
 
     def describe(self, r: Route, today: date) -> str:
@@ -977,18 +992,42 @@ class QuickAnswers:
         return "\n".join(lines), [{"блюдо": x["dish"], "выручка": x.get("выручка_со_скидкой"),
                                    "шт": x.get("блюд_шт")} for x in rows]
 
-    async def _waiters_block(self, ctx: ToolContext, r: Route, n: int) -> tuple[str, list]:
+    async def _waiters_block(self, ctx: ToolContext, r: Route, n: int, full: bool = False) -> tuple[str, list]:
+        """Рейтинг официантов: учитывает смены и чеки, а не только общую выручку."""
         d = await call_tool(ctx, "waiter_performance", self._args(r))
-        rows = sorted(d.get("официанты") or [], key=lambda x: -(x.get("выручка_со_скидкой") or 0))[:n]
-        cur = self._cur()
-        lines = []
+        allw = d.get("официанты") or []
+        rated = sorted([x for x in allw if x.get("место")], key=lambda x: x["место"])
+        rows = (rated or sorted(allw, key=lambda x: -(x.get("выручка_со_скидкой") or 0)))[:n]
+        cur, lines = self._cur(), []
         for i, x in enumerate(rows, 1):
-            up = x.get("допродажи_доля_выручки_%")
-            lines.append(f"{i}. {x['официант']} — {money(x.get('выручка_со_скидкой'), cur)}, {_checks(x.get('чеков'))}, "
-                         f"ср. чек {money(x.get('средний_чек'), cur)}" + (f", допродажи {pct(up)}" if up is not None else ""))
-        return "\n".join(lines), [{"официант": x["официант"], "выручка": x.get("выручка_со_скидкой"),
+            parts = [f"{money(x.get('выручка_со_скидкой'), cur)}"]
+            if x.get("смен"):
+                parts.append(f"{plural(x['смен'], 'смена', 'смены', 'смен')} ({money(x.get('выручка_на_смену'), cur)}/смена)")
+            parts.append(f"ср. чек {money(x.get('средний_чек'), cur)}")
+            if x.get("доля_чеков_с_допродажами_%") is not None:
+                parts.append(f"допы в {pct(x['доля_чеков_с_допродажами_%'])} чеков")
+            elif x.get("допродажи_доля_выручки_%") is not None:
+                parts.append(f"допродажи {pct(x['допродажи_доля_выручки_%'])}")
+            if full and x.get("допродажи_шт") is not None:
+                parts.append(f"допов {num(x.get('допродажи_шт'))} шт на {money(x.get('допродажи_выручка'), cur)}")
+            score = f" — {plural(round(x['рейтинг_баллы']), 'балл', 'балла', 'баллов')}" if x.get("рейтинг_баллы") is not None else ""
+            lines.append(f"{i}. {x['официант']}{score}\n   " + " · ".join(parts))
+        if full:
+            t = d.get("среднее_по_команде") or {}
+            avg = [f"за смену {money(t.get('выручка_на_смену'), cur)}" if t.get("выручка_на_смену") else "",
+                   f"ср. чек {money(t.get('средний_чек'), cur)}" if t.get("средний_чек") else "",
+                   f"допы в {pct(t['доля_чеков_с_допродажами_%'])} чеков" if t.get("доля_чеков_с_допродажами_%") else ""]
+            if any(avg):
+                lines.append("\nСреднее по команде: " + " · ".join(a for a in avg if a))
+            out = [x["официант"] for x in allw if not x.get("место")]
+            if rated and out:
+                lines.append(f"Вне рейтинга (меньше 20 чеков): {', '.join(out[:8])}" + (" и др." if len(out) > 8 else ""))
+            if rated:
+                lines.append("Баллы: каждый показатель к лучшему в команде — выручка за смену, средний чек, допродажи.")
+        return "\n".join(lines), [{"официант": x["официант"], "место": x.get("место"), "баллы": x.get("рейтинг_баллы"),
+                                   "выручка": x.get("выручка_со_скидкой"), "смен": x.get("смен"),
                                    "средний_чек": x.get("средний_чек"),
-                                   "допродажи_%": x.get("допродажи_доля_выручки_%")} for x in rows]
+                                   "доля_чеков_с_допами_%": x.get("доля_чеков_с_допродажами_%")} for x in rows]
 
     async def _attention(self, ctx: ToolContext, r: Route) -> tuple[list[str], dict]:
         cur, out, facts = self._cur(), [], {}
@@ -1032,6 +1071,8 @@ class QuickAnswers:
 
     # ---------- отчёты
     async def _report(self, ctx: ToolContext, r: Route, today: date):
+        if r.d1 == r.d2 < today and not r.cmp:      # отчёт за закрытый день — ежедневный отчёт по ТЗ
+            return await self._daily(ctx, r, today)
         totals, facts = await self._totals(ctx, r, today)
         dishes, fd = await self._top_dishes(ctx, r, 5)
         waiters, fw = await self._waiters_block(ctx, r, 5)
@@ -1043,6 +1084,94 @@ class QuickAnswers:
         facts.update({"топ_блюда": fd, "официанты": fw, **fa})
         return self._head("📊", "Отчёт", r, today), "\n\n".join(parts), facts
 
+    def _day_block(self, x: dict) -> list[str]:
+        cur = self._cur()
+        ch1, ch7 = x.get("прошлый_день") or {}, x.get("неделю_назад") or {}
+        rev = x.get("выручка_со_скидкой")
+        out = [f"Выручка: {money(rev, cur)}" + (f" · план дня {money(x['план_дня'], cur)} "
+                                                f"({pct(x.get('выполнение_плана_дня_%'))})" if x.get("план_дня") else "")]
+        if x.get("план_месяца"):
+            ahead = x.get("к_плану_нарастающим") or 0
+            out.append(f"С начала месяца: {money(x.get('с_начала_месяца'), cur)} из {money(x['план_месяца'], cur)} "
+                       f"({pct(x.get('выполнение_плана_месяца_%'))}) · {'опережение' if ahead >= 0 else 'отставание'} "
+                       f"{money(abs(ahead), cur)}")
+        out.append(f"Чеков: {num(x.get('чеков'))} · ср. чек {money(x.get('средний_чек'), cur)} · "
+                   f"гостей {num(x.get('гостей'))}")
+        if x.get("себестоимость") is not None:
+            out.append(f"Себестоимость: {money(x['себестоимость'], cur)} ({pct(x.get('фудкост_%'))}) · "
+                       f"валовая прибыль {money(x.get('валовая_прибыль'), cur)}")
+        kb = x.get("кухня_бар") or {}
+        if kb:      # мелкие категории (стафф, без категории) — одной строкой «прочее»
+            big = {k: v for k, v in kb.items() if (v.get("доля_%") or 0) >= 1}
+            rest = sum(v["выручка"] for k, v in kb.items() if k not in big)
+            line = [f"{k} {money(v['выручка'], cur)} ({pct(v.get('доля_%'))})" for k, v in big.items()]
+            if abs(rest) >= 1:
+                line.append(f"прочее {money(rest, cur)}")
+            out.append(" · ".join(line))
+        u = x.get("допродажи")
+        if u:
+            out.append(f"Допродажи: {money(u['выручка'], cur)} ({pct(u.get('доля_выручки_%'))} выручки), "
+                       f"{num(u.get('шт'))} шт" + (f", в {pct(u['доля_чеков_%'])} чеков" if u.get("доля_чеков_%") is not None else ""))
+        extra = []
+        if x.get("сетов_шт") is not None:
+            extra.append(f"Сетов: {num(x['сетов_шт'])} шт")
+        if x.get("возвраты"):
+            extra.append(f"Возвраты: {money(x['возвраты'], cur)}")
+        if x.get("скидки"):
+            extra.append(f"Скидки: {money(x['скидки'], cur)}")
+        if extra:
+            out.append(" · ".join(extra))
+        out.append(f"К прошлому дню: {money(ch1.get('выручка_со_скидкой'), cur)}{change(rev, ch1.get('выручка_со_скидкой'))}")
+        out.append(f"К тому же дню прошлой недели: {money(ch7.get('выручка_со_скидкой'), cur)}"
+                   f"{change(rev, ch7.get('выручка_со_скидкой'))}")
+        out.append(f"Месяц к прошлому (тот же период): {money(x.get('прошлый_месяц_тот_же_период'), cur)}"
+                   f"{change(x.get('с_начала_месяца'), x.get('прошлый_месяц_тот_же_период'))}")
+        return out
+
+    async def _daily(self, ctx: ToolContext, r: Route, today: date):
+        d = await call_tool(ctx, "daily_report", {"date": r.d1.isoformat(), "departments": list(r.deps)})
+        cur, t = self._cur(), d["итого"]
+        parts = ["\n".join(self._day_block(t))]
+        if t.get("план_месяца") and r.d1.month == today.month:     # прогноз пересчитывается каждый день
+            try:
+                fc = (await call_tool(ctx, "month_forecast", {"departments": list(r.deps)}))["итого"]
+                base = (fc.get("прогноз") or {}).get("базовый")
+                parts[0] += (f"\n🎯 Прогноз месяца: {money(base, cur)} "
+                             f"({pct((fc.get('прогноз_выполнения_%') or {}).get('базовый'))} плана) · "
+                             f"нужно в день {money(fc.get('нужно_в_день'), cur)}")
+            except Exception as e:
+                log.info("прогноз в отчёте: %s", e)
+        for dep, x in (d.get("по_ресторанам") or {}).items():
+            parts.append(f"▸ {dep}\n" + "\n".join(self._day_block(x)))
+        cats = (t.get("категории") or [])[:6]
+        if cats:
+            parts.append("📂 Категории:\n" + "\n".join(f"• {c['категория']} — {money(c['выручка'], cur)} "
+                                                         f"({pct(c.get('доля_%'))})" for c in cats))
+        ch = t.get("главные_изменения_к_неделе_назад") or {}
+        moves = [f"▲ {c['категория']} +{money(c['на_сумму'], cur)}" for c in ch.get("рост") or []]
+        moves += [f"▼ {c['категория']} {money(c['на_сумму'], cur)}" for c in ch.get("падение") or []]
+        if moves:
+            parts.append("📈 Изменения к прошлой неделе:\n" + "\n".join(moves))
+        ws = d.get("официанты") or []
+        rated = sorted([w for w in ws if w.get("место")], key=lambda w: w["место"])
+        top = rated or sorted(ws, key=lambda w: -(w.get("выручка_со_скидкой") or 0))
+        if top:
+            lines = []
+            for i, w in enumerate(top[:5], 1):
+                sc = f" · {num(w['рейтинг_баллы'])} б." if w.get("рейтинг_баллы") is not None else ""
+                up = (f" · допы в {pct(w['доля_чеков_с_допродажами_%'])} чеков"
+                      if w.get("доля_чеков_с_допродажами_%") is not None else "")
+                lines.append(f"{i}. {w['официант']} — {money(w.get('выручка_со_скидкой'), cur)}, "
+                             f"ср. чек {money(w.get('средний_чек'), cur)}{up}{sc}")
+            parts.append(("👤 Рейтинг официантов:\n" if rated else "👤 Официанты:\n") + "\n".join(lines))
+        att, fa = await self._attention(ctx, r)
+        parts.append("⚠️ Требует внимания:\n" + "\n".join(att) if att else "✅ Касса, удаления и склад — без замечаний")
+        if d.get("предупреждения"):
+            parts.insert(0, "\n".join("❗ " + w for w in d["предупреждения"]))
+        facts = {"итого": {k: v for k, v in t.items() if k != "категории"}, "по_ресторанам": d.get("по_ресторанам"),
+                 "категории": cats, "официанты": top[:5], **fa}
+        return self._head("📊", "Отчёт за день", r, today), "\n\n".join(parts), facts
+
     async def _day_chart(self, ctx: ToolContext, r: Route) -> None:
         from .outputs import render_chart
         try:
@@ -1052,6 +1181,38 @@ class QuickAnswers:
             ctx.attachments.append(Attachment("photo", png, f"Выручка по дням · {self._scope(r.deps)}"))
         except Exception as e:
             log.info("график не построен: %s", e)
+
+    async def _forecast(self, ctx: ToolContext, r: Route, today: date):
+        month = r.d1.strftime("%Y-%m")
+        d = await call_tool(ctx, "month_forecast", {"month": month, "departments": list(r.deps)})
+        cur = self._cur()
+
+        def block(x: dict) -> list[str]:
+            p = x.get("прогноз") or {}
+            out = []
+            if x.get("план"):
+                out.append(f"План: {money(x['план'], cur)} · факт {money(x.get('факт'), cur)} ({pct(x.get('выполнение_%'))})")
+            else:
+                out.append(f"Факт: {money(x.get('факт'), cur)} · плана нет")
+            if x.get("осталось_дней"):
+                pp = x.get("прогноз_выполнения_%") or {}
+                out.append("Прогноз: " + " · ".join(
+                    f"{n} {money(p.get(k), cur)}" + (f" ({pct(pp.get(k))})" if pp.get(k) is not None else "")
+                    for k, n in (("консервативный", "минимум"), ("базовый", "база"), ("оптимистичный", "максимум"))))
+                if x.get("план"):
+                    dev = (x.get("отклонение_от_плана") or {}).get("базовый") or 0
+                    out.append(("Перевыполнение" if dev >= 0 else "Недовыполнение") + f" по базе: {money(abs(dev), cur)}")
+                    out.append(f"Нужно в день до плана: {money(x.get('нужно_в_день'), cur)} "
+                               f"(сейчас {money(x.get('в_среднем_за_день'), cur)}) · осталось дней: {x['осталось_дней']}")
+            return out
+
+        lines = block(d["итого"])
+        for dep, x in (d.get("по_ресторанам") or {}).items():
+            lines += ["", f"▸ {dep}"] + block(x)
+        if not d.get("план_задан"):
+            lines.append("\nПлан на месяц не задан в настройках ([plans] в org.toml).")
+        head = f"🎯 План и прогноз · {self._scope(r.deps)}\n{month} · факт по {d.get('факт_по')}"
+        return head, "\n".join(lines), {k: d.get(k) for k in ("итого", "по_ресторанам", "месяц", "факт_по")}
 
     async def _summary(self, ctx: ToolContext, r: Route, today: date):
         totals, facts = await self._totals(ctx, r, today)
@@ -1094,7 +1255,7 @@ class QuickAnswers:
                 {"группы": {x["dish_group"]: x.get("доля_выручки_%") for x in rows}})
 
     async def _waiters(self, ctx: ToolContext, r: Route, today: date):
-        text, rows = await self._waiters_block(ctx, r, 15)
+        text, rows = await self._waiters_block(ctx, r, 15, full=True)
         return self._head("👤", "Официанты", r, today), text or "Нет данных.", {"официанты": rows}
 
     async def _hours(self, ctx: ToolContext, r: Route, today: date):
@@ -1226,7 +1387,7 @@ class QuickAnswers:
         a = [x for x in rows if cls(x) == "A"]
         c = sorted([x for x in rows if cls(x) == "C"], key=lambda x: x.get("выручка") or 0)
         lines = [f"Блюд: {len(rows)} · A: {len(a)} · B: {sum(1 for x in rows if cls(x) == 'B')} · C: {len(c)} (по выручке)",
-                 "\nA — дают 80% выручки:"]
+                 f"\nA — дают {num((d.get('пороги') or {}).get('A', 80))}% выручки:"]
         lines += [f"• {x['блюдо']} — {money(x.get('выручка'), cur)}, {num(x.get('продано_шт'))} шт"
                   + (f", фудкост {pct(x.get('фудкост_%'))}" if x.get("фудкост_%") is not None else "") for x in a[:7]]
         if c:
@@ -1283,8 +1444,19 @@ class QuickAnswers:
                  f"Выручка: {money(x.get('выручка_со_скидкой'), cur)}{change(x.get('выручка_со_скидкой'), p.get('выручка_со_скидкой'))}",
                  f"Чеков: {num(x.get('чеков'))}{change(x.get('чеков'), p.get('чеков'))}",
                  f"Средний чек: {money(x.get('средний_чек'), cur)}{change(x.get('средний_чек'), p.get('средний_чек'))}"]
+            if x.get("смен"):
+                b.append(f"Смен: {num(x['смен'])} · за смену {money(x.get('выручка_на_смену'), cur)}")
             if up is not None:
-                b.append(f"Допродажи: {pct(up)} выручки{change(up, p.get('допродажи_доля_выручки_%'), points=True)}")
+                b.append(f"Допродажи: {num(x.get('допродажи_шт'))} шт на {money(x.get('допродажи_выручка'), cur)} "
+                         f"({pct(up)} выручки{change(up, p.get('допродажи_доля_выручки_%'), points=True)})")
+            if x.get("доля_чеков_с_допродажами_%") is not None:
+                b.append(f"Чеков с допродажами: {pct(x['доля_чеков_с_допродажами_%'])} · допов на чек {x.get('допродажи_шт_на_чек')}")
+            if x.get("место"):
+                b.append(f"Рейтинг: {x['место']} место, {plural(round(x.get('рейтинг_баллы') or 0), 'балл', 'балла', 'баллов')}")
+            for key, title in (("сильные_стороны", "Сильнее команды"), ("слабые_стороны", "Слабее команды"),
+                               ("лучше_других_продаёт", "Допы лучше других"), ("почти_не_продаёт", "Почти не продаёт")):
+                if x.get(key):
+                    b.append(f"{title}: {', '.join(x[key])}")
             top = sorted([w for w in dishes if w.get("waiter") == x["официант"]],
                          key=lambda w: -(w.get("выручка_со_скидкой") or 0))[:5]
             if top:

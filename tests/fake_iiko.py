@@ -105,9 +105,10 @@ class FakeIiko:
             return [{"Department": d, "DishDiscountSumInt": 100000 * k, "DishSumInt": 110000 * k,
                      "DiscountSum": 10000 * k, "DishAmountInt": 400 * k, "UniqOrderId.OrdersCount": 50 * k,
                      "GuestNum": 80 * k} for d in deps]
+        if gb[0] == "OrderWaiter.Name" and "DishGroup" in body["filters"]:     # допродажи: строки по позициям
+            return [{"OrderWaiter.Name": "Иванова Анна", "DishName": "Торт", "DishDiscountSumInt": 15000,
+                     "DishAmountInt": 30}]
         if gb == ["OrderWaiter.Name"]:
-            if "DishGroup" in body["filters"]:
-                return [{"OrderWaiter.Name": "Иванова Анна", "DishDiscountSumInt": 15000, "DishAmountInt": 30}]
             return [{"OrderWaiter.Name": "Иванова Анна", "DishDiscountSumInt": 60000, "DishAmountInt": 240,
                      "UniqOrderId.OrdersCount": 30, "GuestNum": 50, "DiscountSum": 1000},
                     {"OrderWaiter.Name": "Петров Олег", "DishDiscountSumInt": 40000, "DishAmountInt": 160,

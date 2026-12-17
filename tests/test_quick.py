@@ -119,7 +119,8 @@ async def test_daily_report_without_expensive_model(svc):
     svc.quick.client = fake
     svc.assistant.client = fake
     ans = await svc.report(1, "day")
-    for part in ("📊 Отчёт · Сеть", "По ресторанам:", "🍽 Топ-5 блюд:", "👤 Официанты:"):
+    for part in ("📊 Отчёт за день · Сеть", "▸ Ресторан А", "К тому же дню прошлой недели", "Категории:",
+                 "официант"):
         assert part in ans.text
     assert "Требует внимания" in ans.text or "без замечаний" in ans.text
     assert not any(c.get("agent") for c in fake.calls)

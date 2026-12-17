@@ -23,7 +23,7 @@ from .iiko_api import PendingAction, WriteGuard, audit
 from .outputs import SheetsExporter, find_table, human_header, human_value, result_tables
 from .quick import Chat, Clarify, QuickAnswers, Route, _facts_numbers, _numbers_written, fix_currency
 from .reports import PARTS, ReportBook, due, period_dates, pivot_text, run_pivot
-from .tools import FULL_KEY, Attachment, ResultStore, ToolContext
+from .tools import FULL_KEY, Attachment, ResultStore, ToolContext, call_tool
 from .speech import Transcriber
 from .feedback import FeedbackLog
 from .usage import UsageLog, cost_usd
@@ -122,6 +122,7 @@ class Services:
         self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
         self.history, self.history_sync = self._history()
         self._tasks: list[asyncio.Task] = []
+        self._pulse_day: date | None = None
         self.plans: dict[str, Plan] = {}
         self.conversations: dict[Any, Conversation] = {}
         self.locks: dict[Any, asyncio.Lock] = {}
@@ -584,7 +585,23 @@ class Services:
                     self.book.mark_sent(sub["id"], key)      # отмечаем до отправки — без дублей
                     log.info("рассылка «%s» для %s", sub["name"], sub["chat"])
                     self._tasks.append(asyncio.create_task(self._mailing_as_owner(sub, now.date())))
+            pulse_at = str(self.s.org.pulse.get("time") or "") if self.s.org.pulse else ""
+            if pulse_at and now.strftime("%H:%M") >= pulse_at and self._pulse_day != now.date():
+                self._pulse_day = now.date()
+                self._tasks.append(asyncio.create_task(self.run_pulse(now.date() - timedelta(days=1))))
             self._tasks = [t for t in self._tasks if not t.done()]
+
+    async def run_pulse(self, day: date) -> dict | None:
+        """Ежедневное автозаполнение «Пульса» за вчера (время — [pulse] time в org.toml). Ошибка — в лог."""
+        self.act_as(None)
+        ctx = ToolContext(iiko=self.iiko, org=self.s.org, sheets=self.sheets)
+        try:
+            res = await call_tool(ctx, "fill_pulse", {"date": day.isoformat()})
+            log.info("«Пульс» за %s: %s", day, {k: res.get(k) for k in ("листы", "записано", "пропущено", "error")})
+            return res
+        except Exception:
+            log.exception("«Пульс» за %s", day)
+            return None
 
     async def _mailing_as_owner(self, sub: dict, today: date) -> None:
         """Рассылка считается с правами того, кто её создал: управляющему — только его рестораны."""
@@ -622,6 +639,15 @@ class Services:
 
 # ---------------------------------------------------------------- Excel из сохранённых результатов iiko
 
+_NOT_ADDITIVE = re.compile(r"%|средн|_на_|на_|доля|место|балл|рейтинг|изменени|накопит|цена|остат|за_день|ставк|час|номер|id$|hour|day|year|month|weekday",
+                           re.IGNORECASE)
+
+
+def _additive(col: str) -> bool:
+    """Колонку можно складывать в «Итого»: суммы, штуки, чеки — да; проценты, средние, доли, места — нет."""
+    return not _NOT_ADDITIVE.search(col)
+
+
 def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: bool = False) -> bytes:
     """sections: [(название раздела, сохранённый результат инструмента)]. Каждая таблица — как в iiko."""
     from openpyxl import Workbook
@@ -638,6 +664,7 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
     summary.append([f"Выгружено из iiko {datetime.now():%d.%m.%Y %H:%M}" + (" — ДЕМО-ДАННЫЕ" if demo else "")])
     summary.append([])
     used: set[str] = {"Сводка"}
+    totals: list[tuple[Any, int, list[int]]] = []
     for sec_title, data in sections:
         period = " — ".join(str(human_value(x.strip())) for x in str(data.get("период", "")).split("—"))
         summary.append([sec_title, period])
@@ -679,6 +706,15 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
                     elif isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
                         cell.number_format = "#,##0" if float(cell.value).is_integer() else "#,##0.0#"
             ws.freeze_panes = "A2"
+            last = len(rows) + 1
+            if len(cols) > 0 and rows:
+                ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{last}"     # фильтры и сортировка
+            sums = [i for i, c in enumerate(cols, 1) if _additive(c) and len(rows) > 1
+                    and all(isinstance(r.get(c), (int, float)) and not isinstance(r.get(c), bool)
+                            for r in rows if r.get(c) is not None)
+                    and any(r.get(c) is not None for r in rows)]
+            if sums:
+                totals.append((ws, last, sums))
             for i, c in enumerate(cols, 1):
                 width = max(len(human_header(c)), *(len(str(r.get(c) or "")) for r in rows[:200]))
                 ws.column_dimensions[get_column_letter(i)].width = min(max(10, width + 2), 45)
@@ -692,6 +728,15 @@ def build_xlsx(title: str, sections: list[tuple[str, dict[str, Any]]], demo: boo
             for cell in row:
                 if cell.data_type == "f":
                     cell.data_type = "s"
+    # строка «Итого» — наши формулы СУММ (после защиты: данные iiko формулами не становятся, итоги — да);
+    # под фильтром Excel сумма считает и скрытые строки — это сумма всей таблицы
+    for ws, last, sums in totals:
+        row = last + 2
+        ws.cell(row=row, column=1, value="Итого").font = bold
+        for i in sums:
+            col = get_column_letter(i)
+            c = ws.cell(row=row, column=i, value=f"=SUM({col}2:{col}{last})")
+            c.font, c.number_format = bold, "#,##0"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

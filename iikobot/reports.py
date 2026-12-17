@@ -437,6 +437,7 @@ def pivot_text(result: dict[str, Any], cur: str, scope: str, today: date, max_li
 PARTS: dict[str, str] = {
     "report": "📊 Полный отчёт (всё главное)",
     "summary": "💰 Выручка, чеки, средний чек",
+    "forecast": "🎯 План и прогноз месяца",
     "why": "📉 Почему изменилась выручка",
     "dishes": "🍽 Топ блюд",
     "groups": "📂 Группы блюд",
