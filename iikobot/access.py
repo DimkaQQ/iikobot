@@ -81,6 +81,7 @@ class AccessBook:
         self.invites: dict[str, dict[str, Any]] = {}
         # убранные директором: доступа нет, даже если id остался в TELEGRAM_ALLOWED_USERS / ADMIN_USERS
         self.blocked: set[int] = set()
+        self.on_change: Any = None          # режим сервиса: обновить индекс «человек → компания»
         self._load()
 
     # ---------- хранение
@@ -106,6 +107,8 @@ class AccessBook:
         tmp.write_text(json.dumps({"members": [m.__dict__ for m in self.members.values()],
                                    "invites": self.invites, "blocked": sorted(self.blocked)}, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.path)
+        if self.on_change is not None:
+            self.on_change()
 
     # ---------- люди
     def get(self, uid: int) -> Member | None:

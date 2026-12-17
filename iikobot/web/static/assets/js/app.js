@@ -5,6 +5,7 @@ import {
 } from './core.js';
 import * as V from './views.js';
 import { access } from './access.js';
+import { admin, company, expiredScreen, onboarding, subscription, trialBanner } from './saas.js';
 
 const app = document.getElementById('app');
 
@@ -23,10 +24,14 @@ const ROUTES = {
   assistant: ['Ассистент', 'spark', V.assistant, false],
   more: ['Ещё', 'more', V.more, false],
   access: ['Доступ', 'users', access, false],
+  company: ['Компания', 'store', company, false],
+  subscription: ['Подписка', 'cash', subscription, false],
+  admin: ['Клиенты сервиса', 'users', admin, false],
 };
 const TABS = [['overview', 'Сводка', 'home'], ['sales', 'Аналитика', 'chart'], ['assistant', 'Ассистент', 'spark'], ['reports', 'Отчёты', 'doc'], ['more', 'Ещё', 'more']];
 const ANALYTICS = ['sales', 'menu', 'waiters', 'shifts', 'deleted'];
-const MORE = ['more', 'cash', 'stock', 'staff', 'access'];
+const MORE = ['more', 'cash', 'stock', 'staff', 'access', 'company', 'subscription', 'admin'];
+const NO_SCOPE = ['assistant', 'more', 'access', 'company', 'subscription', 'admin'];
 const ROOT_TABS = ['overview', 'sales', 'assistant', 'reports', 'more'];
 const NAV = [
   ['Ресторан', [['overview', 'Сводка', 'home'], ['sales', 'Продажи', 'chart'], ['menu', 'Меню', 'menu'], ['waiters', 'Официанты', 'users'], ['shifts', 'Явки', 'clock'], ['deleted', 'Удаления', 'trash']]],
@@ -59,9 +64,16 @@ async function boot() {
     if (e.status === 0 && saved) { state.me = saved.me; toast('Нет связи — показываю сохранённые данные'); shell(); return; }
     return offline(e.message);
   }
+  const S = state.me.saas;
+  if (S && !S.tenant) return onboarding(app, restart);          // сервис: компании ещё нет — регистрация
+  if (S && !S.tenant.active) return expiredScreen(app, restart); // подписка закончилась
   try { localStorage.setItem('iikobot.boot', JSON.stringify({ config: state.config, me: state.me })); } catch { /* */ }
   shell();
 }
+function restart() { clearData(); state.deps = null; location.hash = '#/'; boot(); }
+window.addEventListener('iikobot:onboarding', () => onboarding(app, restart));
+// сервер ответил «подписка закончилась» / «нет компании» посреди работы — перерисовать с начала
+window.addEventListener('iikobot:tenant', () => boot());
 function offline(msg) {
   app.innerHTML = loginShell(`<p class="error">Сервер недоступен: ${esc(msg)}</p><button class="btn primary block" id="retry">${icon('refresh', 18)}Повторить</button>`);
   document.getElementById('retry').addEventListener('click', () => boot());
@@ -79,12 +91,13 @@ function login(msg = '') {
   app.innerHTML = loginShell(`
     <h1>Цифры ресторана из iiko — в одном месте</h1>
     <p>Сводка, продажи, команда, касса и склад. Отчёты в Excel и Google Таблицы. Ассистент, которому можно сказать голосом.</p>
+    ${c.saas ? '<p>Войдите через Telegram и подключите свой iiko — это займёт пару минут. Первые две недели бесплатно.</p>' : ''}
     ${msg ? `<div class="notice">${esc(msg)}</div>` : ''}
     <div class="actions" style="display:grid;gap:10px">
       ${c.bot ? `<button class="btn primary block" id="tg">${icon('plane', 18)}Войти через Telegram</button>` : ''}
       ${c.dev_login ? `<button class="btn block" id="dev">Демо-вход</button>` : ''}
     </div>
-    <p class="hint" id="hint">${c.bot ? 'Откроется бот — нажмите «Start», и вход подтвердится здесь.' : c.dev_login ? 'Бот не запущен: доступен демо-вход.' : 'Откройте приложение из бота кнопкой «Приложение» или командой /app.'}</p>
+    <p class="hint" id="hint">${c.bot ? 'Откроется бот — нажмите «Start», и вход подтвердится здесь.' + (c.saas ? ' Нет аккаунта — он создастся сам.' : '') : c.dev_login ? 'Бот не запущен: доступен демо-вход.' : 'Откройте приложение из бота кнопкой «Приложение» или командой /app.'}</p>
     ${c.demo ? '<p class="demo-badge" style="justify-self:start">Демо-режим: данные выдуманные</p>' : ''}`);
   document.getElementById('dev')?.addEventListener('click', async () => {
     try { const r = await api('/api/auth/dev', {}); setToken(r.token); boot(); } catch (e) { toast(e.message, 'error'); }
@@ -119,7 +132,7 @@ function shell() {
       <aside class="sidebar" aria-label="Разделы">
         <a class="wordmark" href="#/">${mark(28)}iikobot</a>
         ${NAV.map(([g, items]) => `<div class="group">${g}</div>${items.map(([k, t, i]) => `<a class="nav" href="#/${k}" data-r="${k}">${icon(i, 18)}${t}</a>`).join('')}`).join('')}
-        <div class="foot">${me.demo ? '<span class="demo-badge" style="justify-self:start">Демо-данные</span>' : ''}<span>${esc(me.user.name)}</span><a href="#/more">Настройки и выход</a></div>
+        <div class="foot">${me.saas ? `<a href="#/subscription"><b>${esc(me.saas.tenant.name)}</b></a>` : ''}${me.demo ? '<span class="demo-badge" style="justify-self:start">Демо-данные</span>' : ''}<span>${esc(me.user.name)}</span><a href="#/more">Настройки и выход</a></div>
       </aside>
       <div class="main">
         <div class="topbar">
@@ -129,6 +142,7 @@ function shell() {
           ${me.demo ? '<span class="demo-badge">Демо</span>' : ''}
           <button class="icon-btn" id="reload" aria-label="Обновить данные">${icon('refresh', 20)}</button>
         </div>
+        ${trialBanner()}
         <div id="period"></div>
         <main id="view"></main>
       </div>
@@ -141,7 +155,7 @@ function shell() {
 
 let cleanup = null;
 async function render() {
-  if (!state.me) return;
+  if (!state.me || !document.getElementById('view')) return;   // регистрация / «подписка закончилась» — без оболочки
   const { name, q } = route();
   const [title, , view, needsPeriod] = ROUTES[name];
   document.title = `${title} — iikobot`;
@@ -151,7 +165,7 @@ async function render() {
   backButton(!ROOT_TABS.includes(name));
   document.getElementById('scope-label').textContent = scopeLabel();
   // на «Ассистенте», «Ещё» и «Доступе» выбор ресторана ни на что не влияет — не показываем
-  document.getElementById('scope').hidden = ['assistant', 'more', 'access'].includes(name) || (allDeps().length < 2 && name !== 'overview' && !needsPeriod);
+  document.getElementById('scope').hidden = NO_SCOPE.includes(name) || (allDeps().length < 2 && name !== 'overview' && !needsPeriod);
   periodBar(needsPeriod);
   if (typeof cleanup === 'function') cleanup();
   const el = document.getElementById('view');

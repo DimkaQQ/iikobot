@@ -8,3 +8,4 @@ av>=12,<16            # av 16+ несовместим с faster-whisper 1.2
 gspread>=6.0
 matplotlib>=3.8
 openpyxl>=3.1         # выгрузка отчётов в Excel
+cryptography>=42       # режим сервиса (SaaS): шифрование паролей iiko

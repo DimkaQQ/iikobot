@@ -78,12 +78,10 @@ def split_message(text: str, limit: int = 4000) -> list[str]:
 
 
 class IikoBot:
-    def __init__(self, s: Settings, services: Services | None = None):
+    def __init__(self, s: Settings, services: Services | None = None, hub: Any = None):
         self.s = s
-        self.svc = services or Services(s)
-        self.iiko, self.sheets, self.writes = self.svc.iiko, self.svc.sheets, self.svc.writes
-        self.assistant, self.stt = self.svc.assistant, self.svc.stt
-        self.conversations: dict[int, Conversation] = self.svc.conversations
+        self.hub = hub          # режим сервиса (SaaS): у каждого человека — своя компания
+        self.svc = hub.proxy if hub is not None else (services or Services(s))
         self.bot = Bot(s.telegram_token)
         self.dp = Dispatcher()
         self.flood = RateLimit(int(os.getenv("BOT_PER_MIN", "30")))
@@ -92,7 +90,7 @@ class IikoBot:
         # «Откуда данные» по каждому ответу: id кнопки → текст справки (последние 2000 ответов)
         self._sources: OrderedDict[str, str] = OrderedDict()
         # сообщения и голосовые подряд склеиваются в один вопрос; пришедшие во время ответа — ждут очереди
-        self.inbox = Inbox(lambda chat, text: self.propose(chat, text))
+        self.inbox = Inbox(lambda chat, text: self.propose_as(chat, text))
         # перед выполнением бот показывает, как понял вопрос, и ждёт «✅ Да» (CONFIRM_REQUESTS=false — сразу)
         self.confirm = os.getenv("CONFIRM_REQUESTS", "true").lower() not in ("0", "false", "no")
         self._pending: dict[int, str] = {}   # чат → план, который ждёт кнопку
@@ -100,6 +98,44 @@ class IikoBot:
         self._await_time: dict[int, str] = {}   # чат → рассылка, для которой ждём время текстом
         self.svc.sender = self.deliver
         self._register()
+
+    # то, что принадлежит компании: в режиме сервиса — компании того, кто сейчас пишет
+    iiko = property(lambda self: self.svc.iiko)
+    sheets = property(lambda self: self.svc.sheets)
+    writes = property(lambda self: self.svc.writes)
+    assistant = property(lambda self: self.svc.assistant)
+    stt = property(lambda self: self.svc.stt)
+    conversations = property(lambda self: self.svc.conversations)
+
+    @property
+    def demo(self) -> bool:
+        return bool(self.svc.s.demo)
+
+    def user_allowed(self, uid: int | None) -> bool:
+        """Есть ли доступ: в режиме сервиса — человек в списке компании и подписка действует."""
+        if uid is None:
+            return False
+        if self.hub is not None:
+            t = self.hub.tenant(self.hub.current_id())
+            return t is not None and t.active() and self.svc.allowed(uid)
+        return self.svc.allowed(uid)
+
+    def saas_hint(self, uid: int) -> str:
+        """Что сказать человеку без доступа в режиме сервиса."""
+        t = self.hub.tenant(self.hub.current_id()) if self.hub is not None else None
+        if t is not None and not t.active():
+            contact = os.getenv("SAAS_SUPPORT", "").strip()
+            what = "Пробный период закончился" if t.status == "trial" else "Подписка не активна"
+            return f"⏳ {what} у «{t.name}». Чтобы продлить" + (f", напишите: {contact}" if contact else ", свяжитесь с нами") + "."
+        return ("👋 Это бот отчётов из iiko: выручка, продажи, официанты, касса, склад, ежедневный отчёт и прогноз "
+                "плана — в Telegram и в приложении.\n\nЧтобы подключить свой ресторан, откройте приложение и "
+                f"пройдите регистрацию — это 2 минуты, {self._trial_days()} дней бесплатно.\n\nЕсли вас пригласил "
+                f"директор — откройте его ссылку-приглашение. Ваш Telegram id: {uid}.")
+
+    @staticmethod
+    def _trial_days() -> int:
+        from .saas import trial_days
+        return trial_days()
 
     def web_url(self) -> str:
         return os.getenv("WEB_PUBLIC_URL", "").rstrip("/")
@@ -124,7 +160,7 @@ class IikoBot:
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     def allowed(self, m: Message) -> bool:
-        return bool(m.from_user and self.svc.allowed(m.from_user.id))
+        return bool(m.from_user and self.user_allowed(m.from_user.id))
 
     # ------------------------------------------------------------ ответ
     async def answer(self, chat_id: int, question: str, reply_to: Message | None = None,
@@ -262,13 +298,13 @@ class IikoBot:
             if a.kind == "photo":
                 await self.bot.send_photo(chat_id, BufferedInputFile(a.data, "chart.png"), caption=a.caption or None)
         extra = list(ans.links)
-        if self.s.demo and ans.kind != "chat":
+        if self.demo and ans.kind != "chat":
             extra.append("🧪 демо-данные")
         text = ans.text + ("\n\n" + "\n".join(extra) if extra else "")
         kb = None
         if ans.has_sources():
             sid = secrets.token_hex(6)
-            self._sources[sid] = ans.sources_detail(self.s.demo)
+            self._sources[sid] = ans.sources_detail(self.demo)
             while len(self._sources) > 2000:
                 self._sources.popitem(last=False)
             label = "⚠️ Откуда данные (есть ошибки)" if ans.data_errors() else "📊 Откуда данные"
@@ -288,7 +324,7 @@ class IikoBot:
         for a in ans.attachments:
             if a.kind == "document":
                 await self.send_document(chat_id, a.data, a.filename or "report.xlsx",
-                                         "📎 " + a.caption + (" · ДЕМО-ДАННЫЕ" if self.s.demo else ""))
+                                         "📎 " + a.caption + (" · ДЕМО-ДАННЫЕ" if self.demo else ""))
 
     # ------------------------------------------------------------ шаблоны конструктора
     def _builder_button(self) -> list[InlineKeyboardButton]:
@@ -548,7 +584,13 @@ class IikoBot:
             u = data.get("event_from_user")
             if u is not None and not self.flood.hit(str(u.id)):
                 return None     # больше BOT_PER_MIN сообщений/нажатий в минуту — молча пропускаем
-            self.svc.act_as(u.id if u is not None and self.svc.allowed(u.id) else None)
+            if self.hub is not None:
+                self.hub.enter(u.id if u is not None else None)
+                if self.hub.current_id() is None:
+                    from .access import use_org
+                    use_org(None)
+                    return await handler(event, data)
+            self.svc.act_as(u.id if u is not None and self.user_allowed(u.id) else None)
             return await handler(event, data)
 
         @dp.message(CommandStart(deep_link=True))
@@ -556,7 +598,12 @@ class IikoBot:
             arg = command.args or ""
             if arg.startswith("inv_"):                  # приглашение от директора
                 u = m.from_user
-                mem = self.svc.access.accept(arg[4:], u.id, u.full_name or u.username or str(u.id))
+                name = u.full_name or u.username or str(u.id)
+                if self.hub is not None:      # приглашение — в какую-то из компаний сервиса
+                    _, mem = self.hub.accept_invite(arg[4:], u.id, name)
+                    self.hub.enter(u.id)
+                else:
+                    mem = self.svc.access.accept(arg[4:], u.id, name)
                 if mem is None:
                     await m.answer("Приглашение устарело или уже использовано. Попросите директора прислать новое.")
                     return
@@ -567,7 +614,7 @@ class IikoBot:
                 await on_help(m)
                 return
             if arg.startswith("web_") and self.web is not None:
-                if not self.allowed(m):
+                if self.hub is None and not self.allowed(m):
                     self.web.deny_login(arg[4:])
                     await m.answer(f"Нет доступа к приложению. Ваш Telegram id: {m.from_user.id} — "
                                    "передайте его администратору бота.")
@@ -589,7 +636,7 @@ class IikoBot:
         async def on_web_login(c: CallbackQuery) -> None:
             _, choice, code = (c.data or "").split(":", 2)
             u = c.from_user
-            if self.web is None or not self.svc.allowed(u.id):
+            if self.web is None or (self.hub is None and not self.user_allowed(u.id)):
                 await c.answer("Нет доступа", show_alert=True)
                 return
             if choice == "ok":
@@ -606,6 +653,9 @@ class IikoBot:
 
         @dp.message(Command("start", "help"))
         async def on_help(m: Message) -> None:
+            if self.hub is not None and not self.allowed(m):
+                await m.answer(self.saas_hint(m.from_user.id if m.from_user else 0), reply_markup=self.app_button())
+                return
             if not self.allowed(m):
                 await m.answer(f"Нет доступа. Ваш Telegram id: {m.from_user.id if m.from_user else '?'} — "
                                "передайте его администратору бота.")
@@ -619,7 +669,7 @@ class IikoBot:
 
         @dp.message(Command("app"))
         async def on_app(m: Message) -> None:
-            if not self.allowed(m):
+            if not self.allowed(m) and self.hub is None:
                 return
             kb = self.app_button()
             if kb:
@@ -660,7 +710,7 @@ class IikoBot:
 
         @dp.callback_query(F.data.regexp(r"^(r[tpb]|m[a-zA-Z])(:|$)"))
         async def on_report_cb(c: CallbackQuery) -> None:
-            if not self.svc.allowed(c.from_user.id) or not c.message:
+            if not self.user_allowed(c.from_user.id) or not c.message:
                 await c.answer("Нет доступа", show_alert=True)
                 return
             await self.on_report_button(c)
@@ -704,7 +754,8 @@ class IikoBot:
         @dp.message(F.voice | F.audio | F.video_note)
         async def on_voice(m: Message) -> None:
             if not self.allowed(m):
-                await m.answer("Нет доступа.")
+                await m.answer(self.saas_hint(m.from_user.id) if self.hub is not None and m.from_user else "Нет доступа.",
+                               reply_markup=self.app_button() if self.hub is not None else None)
                 return
             media = m.voice or m.audio or m.video_note
             if media.duration and media.duration > 300:
@@ -731,7 +782,7 @@ class IikoBot:
         @dp.callback_query(F.data.startswith("ask:"))
         async def on_ask(c: CallbackQuery) -> None:
             name = (c.data or "")[4:]
-            if not self.svc.allowed(c.from_user.id) or not c.message or name not in self.svc.PRESETS:
+            if not self.user_allowed(c.from_user.id) or not c.message or name not in self.svc.PRESETS:
                 await c.answer("Нет доступа", show_alert=True)
                 return
             await c.answer()
@@ -739,7 +790,7 @@ class IikoBot:
 
         @dp.callback_query(F.data.startswith("plan:"))
         async def on_plan(c: CallbackQuery) -> None:
-            if not self.svc.allowed(c.from_user.id) or not c.message:
+            if not self.user_allowed(c.from_user.id) or not c.message:
                 await c.answer("Нет доступа", show_alert=True)
                 return
             _, plan_id, choice = (c.data or "").split(":", 2)
@@ -755,7 +806,7 @@ class IikoBot:
 
         @dp.callback_query(F.data.startswith("src:"))
         async def on_sources(c: CallbackQuery) -> None:
-            if not self.svc.allowed(c.from_user.id):
+            if not self.user_allowed(c.from_user.id):
                 await c.answer("Нет доступа", show_alert=True)
                 return
             detail = self._sources.get((c.data or "")[4:])
@@ -795,7 +846,8 @@ class IikoBot:
         @dp.message(F.text)
         async def on_text(m: Message) -> None:
             if not self.allowed(m):
-                await m.answer("Нет доступа.")
+                await m.answer(self.saas_hint(m.from_user.id) if self.hub is not None and m.from_user else "Нет доступа.",
+                               reply_markup=self.app_button() if self.hub is not None else None)
                 return
             sid = self._await_time.get(m.chat.id)
             if sid and len(m.text or "") <= 12:            # своё время для рассылки: «8:45»
@@ -846,13 +898,23 @@ class IikoBot:
                 except Exception:
                     log.exception("ежедневный отчёт для %s", chat)
 
+    async def propose_as(self, chat_id: int, question: str) -> None:
+        """Склеенные сообщения: заново выбрать компанию и права (обработка идёт в отдельной задаче)."""
+        if self.hub is not None:
+            self.hub.enter(chat_id)
+            if not self.user_allowed(chat_id):
+                return
+        if self.user_allowed(chat_id):
+            self.svc.act_as(chat_id)
+        await self.propose(chat_id, question)
+
     async def run(self) -> None:
         me = await self.bot.get_me()
         self.username = me.username or ""
         web_runner = None
         if os.getenv("WEB_ENABLED", "true").lower() not in ("0", "false", "no"):
             from .web.server import WebApp
-            self.web = WebApp(self.s, self.svc, bot=self)
+            self.web = WebApp(self.s, self.svc, bot=self, hub=self.hub)
             web_runner = await self.web.start()
         if self.web_url().startswith("https://"):
             try:
@@ -876,20 +938,25 @@ class IikoBot:
             BotCommand(command="misunderstood", description="Что бот понял не так"),
             BotCommand(command="departments", description="Подразделения в кассе"),
         ]
-        for uid in self.admins():       # команды администратора видны только ему
+        admins = self.hub.all_directors() if self.hub is not None else self.admins()
+        for uid in admins:       # команды администратора видны только ему
             try:
                 await self.bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=uid))
             except Exception as e:      # ещё не нажал Start у этого бота
                 log.info("команды администратора для %s не поставлены: %s", uid, e)
-        self.svc.start_background()
-        daily = asyncio.create_task(self.daily_report_loop())
+        if self.hub is not None:
+            self.hub.start_background()
+            daily = asyncio.create_task(asyncio.sleep(0))
+        else:
+            self.svc.start_background()
+            daily = asyncio.create_task(self.daily_report_loop())
         try:
             await self.dp.start_polling(self.bot)
         finally:
             daily.cancel()
             if web_runner is not None:
                 await web_runner.cleanup()
-            await self.svc.close()
+            await (self.hub.close() if self.hub is not None else self.svc.close())
 
     async def send_document(self, chat_id: int, data: bytes, filename: str, caption: str = "") -> None:
         await self.bot.send_document(chat_id, BufferedInputFile(data, filename), caption=caption[:1000] or None)
@@ -904,6 +971,16 @@ async def main() -> None:
         raise SystemExit("Не задан TELEGRAM_BOT_TOKEN")
     if s.demo:
         log.warning("ДЕМО-РЕЖИМ: бот работает на выдуманных данных, не на вашем iiko")
+    from .saas import Hub, saas_enabled
+    if saas_enabled():
+        hub = Hub(s)
+        admins = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x.strip()}
+        hub.import_legacy(admins or hub.admins)
+        log.info("Режим сервиса: компаний %d, владельцы сервиса: %s", len(hub.registry.all()), sorted(hub.admins))
+        if not hub.admins:
+            log.warning("SAAS_ADMINS пуст — панель владельца сервиса никому не доступна")
+        await IikoBot(s, hub=hub).run()
+        return
     if not s.telegram_allowed_users:
         log.warning("TELEGRAM_ALLOWED_USERS пуст — бот ответит только тем, кого добавили в «Доступ»")
     await IikoBot(s).run()

@@ -34,6 +34,7 @@ export async function api(path, body, { method } = {}) {
   let data = null;
   try { data = await r.json(); } catch { /* пусто */ }
   if (r.status === 401 && path !== '/api/auth/telegram') { logout(false); throw new ApiError(data?.error || 'Нужен вход', 401); }
+  if ((r.status === 402 || r.status === 409) && state.me?.saas) window.dispatchEvent(new Event('iikobot:tenant'));
   if (!r.ok) throw new ApiError(data?.error || `Ошибка ${r.status}`, r.status);
   return data;
 }

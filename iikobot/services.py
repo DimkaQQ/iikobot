@@ -106,18 +106,36 @@ class ActionResult:
 
 
 class Services:
-    def __init__(self, s: Settings):
+    def __init__(self, s: Settings, data_dir: Path | None = None, tenant: Any = None, hub: Any = None):
+        """data_dir/tenant/hub — режим сервиса (SaaS): у компании своя папка с данными, люди только из её
+        списка доступа, лимиты ИИ — по тарифу. Без них — обычный режим (.env + org.toml)."""
         self.s = s
+        self.tenant_id = getattr(tenant, "id", None)
+        self.hub = hub
+        self.saas = tenant is not None
+        base = Path(data_dir) if data_dir is not None else Path(os.getenv("DB_PATH", "data/iikobot.db")).parent
+        self.data_dir = base
         self.iiko = make_iiko_client(s)
         self.sheets = SheetsExporter()
         self.writes = WriteGuard()
         self.assistant = Assistant(self.iiko, s.org, model=s.claude_model, sheets=self.sheets,
                                    write_guard=self.writes)
-        self.stt = Transcriber()
+        if hub is not None:
+            from .speech import TenantSpeech
+            self.stt = TenantSpeech(hub.stt)
+        else:
+            self.stt = Transcriber()
         self.quick = QuickAnswers(self.assistant.client, self.iiko, s.org)
-        self.usage = UsageLog()
+        if self.saas:
+            from .saas import plans
+            p = plans().get(getattr(tenant, "plan", ""), {})
+            limit = int(p.get("ai_per_day", 0)) if p.get("assistant", True) else 0
+            self.usage = UsageLog(base / "usage.jsonl", daily_limit=limit if limit > 0 else -1)
+            self.feedback = FeedbackLog(base / "router_feedback.jsonl")
+        else:
+            self.usage = UsageLog()
+            self.feedback = FeedbackLog()
         self.quick.over_budget = self.usage.over_budget
-        self.feedback = FeedbackLog()
         # одинаковые запросы к iiko в течение минуты берутся из памяти (0 — выключить)
         self.iiko.cache_live_seconds = int(os.getenv("IIKO_CACHE_SECONDS", "60") or 0)
         self.history, self.history_sync = self._history()
@@ -127,18 +145,18 @@ class Services:
         self.conversations: dict[Any, Conversation] = {}
         self.locks: dict[Any, asyncio.Lock] = {}
         # шаблоны конструктора и рассылки (data/reports.json рядом с базой истории)
-        self.book = ReportBook(os.getenv("REPORTS_PATH")
-                               or Path(os.getenv("DB_PATH", "data/iikobot.db")).parent / "reports.json")
+        self.book = ReportBook((None if self.saas else os.getenv("REPORTS_PATH")) or base / "reports.json")
         self.quick.book = self.book
         # роли: директор и управляющие (data/access.json)
-        self.access = AccessBook(os.getenv("ACCESS_PATH")
-                                 or Path(os.getenv("DB_PATH", "data/iikobot.db")).parent / "access.json")
+        self.access = AccessBook((None if self.saas else os.getenv("ACCESS_PATH")) or base / "access.json")
         # куда отправлять рассылку: ставит Telegram-бот — sender(чат, ответы, заголовок)
         self.sender: Callable[[int, list[Answer], str], Awaitable[None]] | None = None
         self.tz = ZoneInfo(os.getenv("REPORT_TZ", "Europe/Moscow"))
 
     def admins(self) -> set[int]:
         """Директора: из списка доступа, а также ADMIN_USERS (пусто — все из TELEGRAM_ALLOWED_USERS, кого нет в списке)."""
+        if self.saas:                       # в сервисе директора — только из списка доступа компании
+            return set(self.access.directors())
         ids = {int(x) for x in os.getenv("ADMIN_USERS", "").replace(" ", "").split(",") if x}
         env = ids or set(self.s.telegram_allowed_users)
         return ({u for u in env if self.access.get(u) is None and not self.access.is_blocked(u)}
@@ -156,6 +174,8 @@ class Services:
     def allowed(self, user: int | None) -> bool:
         if user is None or self.access.is_blocked(user):
             return False
+        if self.saas:
+            return self.access.get(user) is not None
         return user in self.s.telegram_allowed_users or self.access.get(user) is not None
 
     def all_departments(self) -> list[str]:
@@ -176,7 +196,8 @@ class Services:
             return org_for(self.s.org, m.role, m.restaurants)
         return org_for(self.s.org, "director") if user in self.admins() else self.s.org
 
-    def security(self, event: str) -> None:
+    @staticmethod
+    def security(event: str) -> None:
         """Журнал безопасности logs/security.log: входы, отказы, превышения лимитов, изменения доступа."""
         sec = logging.getLogger("iikobot.security")
         if not sec.handlers:
@@ -207,7 +228,7 @@ class Services:
             return None, None
         from .store import HistoryStore, HistorySync
         try:
-            store = HistoryStore(os.getenv("DB_PATH", "data/iikobot.db"))
+            store = HistoryStore(self.data_dir / "iikobot.db" if self.saas else os.getenv("DB_PATH", "data/iikobot.db"))
         except Exception as e:
             log.warning("база истории не открылась, всё будет из iiko: %s", e)
             return None, None
@@ -219,10 +240,27 @@ class Services:
         self.iiko.local = store
         return store, HistorySync(self.iiko, store, deps)
 
+    def tenant(self) -> Any:
+        """Компания (в режиме сервиса) — актуальная запись из реестра."""
+        return self.hub.tenant(self.tenant_id) if self.hub is not None and self.tenant_id else None
+
+    def subscription_active(self) -> bool:
+        t = self.tenant()
+        return True if t is None else t.active()
+
+    def background_running(self) -> bool:
+        return any(not t.done() for t in self._tasks)
+
+    def stop_background(self) -> None:
+        for t in self._tasks:
+            t.cancel()
+        self._tasks = []
+
     def start_background(self) -> None:
         """Фоновые задачи: загрузка истории в базу и её ночное обновление."""
-        if self._tasks:
+        if self.background_running():
             return
+        self._tasks = []
         if self.history_sync is not None:
             self._tasks.append(asyncio.create_task(self.history_sync.run_forever()))
         self._tasks.append(asyncio.create_task(self._vocabulary_loop()))
@@ -593,6 +631,8 @@ class Services:
 
     async def run_pulse(self, day: date) -> dict | None:
         """Ежедневное автозаполнение «Пульса» за вчера (время — [pulse] time в org.toml). Ошибка — в лог."""
+        if self.hub is not None:
+            self.hub.use(self.tenant_id)
         self.act_as(None)
         ctx = ToolContext(iiko=self.iiko, org=self.s.org, sheets=self.sheets)
         try:
@@ -605,6 +645,10 @@ class Services:
 
     async def _mailing_as_owner(self, sub: dict, today: date) -> None:
         """Рассылка считается с правами того, кто её создал: управляющему — только его рестораны."""
+        if self.hub is not None:           # режим сервиса: отправка и данные — этой компании
+            self.hub.use(self.tenant_id)
+            if not self.subscription_active():
+                return
         owner = sub.get("owner")
         if owner is not None and not self.allowed(int(owner)):
             log.info("рассылка «%s» пропущена: у %s больше нет доступа", sub["name"], owner)

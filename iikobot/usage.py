@@ -47,10 +47,11 @@ def cost_usd(model: str, usage: Any) -> float:
 class UsageLog:
     """Пишет каждую трату в logs/usage.jsonl и считает дневные лимиты в памяти."""
 
-    def __init__(self, path: str | Path = "logs/usage.jsonl"):
+    def __init__(self, path: str | Path = "logs/usage.jsonl", daily_limit: int | None = None):
         self.path = Path(path)
-        # сложных вопросов в день на человека (по умолчанию 40; 0 — без лимита)
-        self.daily_limit = int(os.getenv("AI_DAILY_LIMIT", "40") or 0)
+        # сложных вопросов в день на человека (по умолчанию 40; 0 — без лимита; меньше 0 — ассистент выключен:
+        # так в режиме сервиса работает тариф без ИИ)
+        self.daily_limit = int(os.getenv("AI_DAILY_LIMIT", "40") or 0) if daily_limit is None else daily_limit
         # общий потолок трат на ИИ в день, $ (по умолчанию 25; 0 — без потолка): защита счёта от перерасхода
         self.daily_budget = float(os.getenv("AI_DAILY_BUDGET_USD", "25") or 0)
         self._day = date.today()
@@ -86,9 +87,9 @@ class UsageLog:
     def smart_left(self, user: str) -> int | None:
         """Сколько сложных (дорогих) вопросов осталось сегодня; None — без лимита."""
         self._roll()
-        if self.over_budget():
+        if self.over_budget() or self.daily_limit < 0:
             return 0
-        if self.daily_limit <= 0:
+        if self.daily_limit == 0:
             return None
         return max(0, self.daily_limit - self._smart[user])
 
@@ -141,7 +142,8 @@ class UsageLog:
         out = [block("today", "Сегодня"), block("period", f"За {days} дней")]
         if top:
             out.append("Больше всего тратят:\n" + "\n".join(f"   {u}: ${c:.2f}" for u, c in top))
-        limit = f"{self.daily_limit} в день на человека" if self.daily_limit > 0 else "без лимита"
+        limit = (f"{self.daily_limit} в день на человека" if self.daily_limit > 0
+                 else "ассистент не входит в тариф" if self.daily_limit < 0 else "без лимита")
         budget = f"${self.daily_budget:.0f} в день на всех" if self.daily_budget > 0 else "без потолка"
         out.append(f"Лимит сложных вопросов: {limit} (AI_DAILY_LIMIT). Потолок трат: {budget} "
                    f"(AI_DAILY_BUDGET_USD). Суммы — оценка по ценам Anthropic.")

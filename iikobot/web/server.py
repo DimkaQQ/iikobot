@@ -19,7 +19,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -67,7 +67,10 @@ def check_init_data(init_data: str, bot_token: str, max_age: int = 6 * 3600) -> 
 
 # дорогие запросы (ИИ, распознавание речи) и вход — строже, остальное — мягче
 EXPENSIVE = ("/api/chat", "/api/report/text", "/api/voice")
-LOGIN = ("/api/auth/",)
+LOGIN = ("/api/auth/", "/api/signup")
+# режим сервиса: без компании можно только это; с истёкшей подпиской — ещё настройки и доступ
+NO_TENANT_OK = ("/api/me", "/api/signup", "/api/admin/", "/api/auth/", "/api/tenants/")
+INACTIVE_OK = NO_TENANT_OK + ("/api/tenant", "/api/access")
 MAX_JSON = 512 * 1024
 MAX_QUESTION = 2000
 
@@ -89,6 +92,7 @@ class User:
     sid: str = ""           # у демо-входа общий id 0 — переписки разных посетителей разводим по сессии
     jti: str = ""
     exp: int = 0
+    tenant: str = ""        # режим сервиса: компания, в которой человек сейчас работает
 
 
 @dataclass
@@ -100,8 +104,9 @@ class UserState:
 
 
 class WebApp:
-    def __init__(self, s: Settings, svc: Services, bot: Any = None):
+    def __init__(self, s: Settings, svc: Services, bot: Any = None, hub: Any = None):
         self.s, self.svc, self.bot = s, svc, bot
+        self.hub = hub                      # режим сервиса (SaaS): svc — прокси на компанию запроса
         self.port = int(os.getenv("WEB_PORT", "8080"))
         self.host = os.getenv("WEB_HOST", "127.0.0.1")
         seed = os.getenv("WEB_SECRET") or (s.telegram_token and hashlib.sha256(
@@ -118,6 +123,10 @@ class WebApp:
         self.version = self._version()
         self.csp = self._csp()
         self.app = self._build()
+
+    def _security(self, event: str) -> None:
+        """Журнал безопасности — общий (logs/security.log), даже когда компания ещё не выбрана."""
+        Services.security((f"[{self.hub.current_id() or '-'}] " if self.hub is not None else "") + event)
 
     # ------------------------------------------------------------ сессии
     def issue(self, u: User) -> str:
@@ -145,12 +154,20 @@ class WebApp:
         if d.get("m") != self._mode():
             raise web.HTTPUnauthorized(text="Сервер переключён на другие данные — войдите заново")
         u = User(int(d["u"]), d.get("n", ""), bool(d.get("d")), str(d.get("s", "")))
-        if u.demo_login and not self.s.demo:
+        if u.demo_login and (not self.s.demo or self.hub is not None):
             raise web.HTTPUnauthorized(text="Демо-вход закрыт — войдите через Telegram")
-        if not u.demo_login and not self.svc.allowed(u.id):
-            self.svc.security(f"отказ: сессия пользователя {u.id}, которому закрыт доступ")
-            raise web.HTTPForbidden(text="Доступ закрыт администратором бота")
         u.jti, u.exp = str(d.get("j", "")), int(d["e"])
+        if self.hub is not None:
+            # сервис: войти может любой; компания — та, где человек в списке доступа (или ещё никакой)
+            t = self.hub.enter(u.id)
+            u.tenant = t.id if t else ""
+            use_org(None)
+            if t is not None:
+                self.svc.act_as(u.id)
+            return u
+        if not u.demo_login and not self.svc.allowed(u.id):
+            self._security(f"отказ: сессия пользователя {u.id}, которому закрыт доступ")
+            raise web.HTTPForbidden(text="Доступ закрыт администратором бота")
         # дальше в этом запросе всё считается с правами человека: управляющему — только его рестораны
         if u.demo_login:
             use_org(org_for(self.s.org, "director"))
@@ -182,20 +199,40 @@ class WebApp:
             log.warning("не сохранить отозванные сессии: %s", e)
 
     def _mode(self) -> str:
-        return "demo" if self.s.demo else "live"
+        return "saas" if self.hub is not None else "demo" if self.s.demo else "live"
+
+    @property
+    def demo(self) -> bool:
+        """Демо-данные у текущей компании (в режиме сервиса) или у сервера."""
+        return bool(self.svc.s.demo)
 
     def user(self, request: web.Request) -> User:
         auth = request.headers.get("Authorization", "")
-        return self.verify(auth.removeprefix("Bearer ").strip())
+        u = self.verify(auth.removeprefix("Bearer ").strip())
+        if self.hub is not None:
+            path = request.path
+            if not u.tenant and not path.startswith(NO_TENANT_OK):
+                raise web.HTTPConflict(text="Сначала подключите свой ресторан")
+            if u.tenant and not path.startswith(INACTIVE_OK):
+                t = self.hub.tenant(u.tenant)
+                if t is not None and not t.active():
+                    raise web.HTTPPaymentRequired(text=self._expired_text(t))
+        return u
+
+    def _expired_text(self, t: Any) -> str:
+        contact = os.getenv("SAAS_SUPPORT", "").strip()
+        what = "Пробный период закончился" if t.status == "trial" else (
+            "Доступ приостановлен" if t.status == "suspended" else "Подписка закончилась")
+        return what + (f". Чтобы продлить, напишите нам: {contact}" if contact else ". Чтобы продлить, свяжитесь с нами")
 
     def state(self, u: User) -> UserState:
-        key = f"{u.id}~{u.sid}" if u.demo_login else u.id
+        key = f"{u.id}~{u.sid}" if u.demo_login else f"{u.tenant}|{u.id}" if u.tenant else u.id
         if key not in self.users and len(self.users) >= 2000:     # демо-сессий может быть много
             self.users.pop(next(iter(self.users)))
         return self.users.setdefault(key, UserState())
 
     def dev_login_allowed(self, request: web.Request) -> bool:
-        if not self.s.demo:
+        if not self.s.demo or self.hub is not None:
             return False
         if os.getenv("WEB_DEV_LOGIN", "").lower() in ("1", "true", "yes"):
             return True
@@ -289,6 +326,14 @@ class WebApp:
         r.add_delete("/api/access/members/{id}", self.access_delete)
         r.add_post("/api/access/invites", self.access_invite)
         r.add_delete("/api/access/invites/{code}", self.access_invite_delete)
+        r.add_post("/api/signup/check", self.signup_check)
+        r.add_post("/api/signup", self.signup)
+        r.add_get("/api/tenant", self.tenant_get)
+        r.add_post("/api/tenant", self.tenant_save)
+        r.add_post("/api/tenant/iiko", self.tenant_iiko)
+        r.add_post("/api/tenants/switch", self.tenant_switch)
+        r.add_get("/api/admin/tenants", self.admin_list)
+        r.add_post("/api/admin/tenants/{id}", self.admin_update)
         r.add_static("/assets/", STATIC / "assets", append_version=False)
 
         async def hide_server(_req, resp):       # не сообщаем версии Python/aiohttp
@@ -306,6 +351,11 @@ class WebApp:
             raise
         except PermissionError as e:
             return web.json_response({"error": str(e)}, status=403)
+        except LookupError as e:
+            if type(e).__name__ == "NoTenant":
+                return web.json_response({"error": "Сначала подключите свой ресторан"}, status=409)
+            log.exception("web %s", request.path)
+            return web.json_response({"error": friendly_error(e)}, status=500)
         except (ToolInputError, IikoError, SpeechError, SheetsNotConfigured, ValueError) as e:
             return web.json_response({"error": str(e)}, status=400 if not isinstance(e, IikoError) else 502)
         except Exception as e:  # noqa: BLE001
@@ -352,7 +402,7 @@ class WebApp:
                     else "login" if path.startswith(LOGIN) and request.method == "POST" else "api")
             key = ("ip:" + self.client_ip(request)) if kind == "login" else who
             if not self.limits[kind].hit(key) or not self.limits["ip"].hit(self.client_ip(request)):
-                self.svc.security(f"превышен лимит {kind}: {path} ({self.client_ip(request)})")
+                self._security(f"превышен лимит {kind}: {path} ({self.client_ip(request)})")
                 raise web.HTTPTooManyRequests(text="Слишком много запросов — подождите минуту")
         return await handler(request)
 
@@ -381,10 +431,12 @@ class WebApp:
     # ------------------------------------------------------------ вход
     async def config(self, request: web.Request) -> web.Response:
         return web.json_response({
-            "demo": self.s.demo,
+            "demo": self.s.demo and self.hub is None,
+            "saas": self.hub is not None,
             "bot": getattr(self.bot, "username", "") or "",
             "dev_login": self.dev_login_allowed(request),
-            "restaurant": self.s.org.restaurant if not self.s.org.chain_departments else "",
+            "restaurant": "" if self.hub is not None else
+            (self.s.org.restaurant if not self.s.org.chain_departments else ""),
             "version": self.version,
         })
 
@@ -395,15 +447,15 @@ class WebApp:
         try:
             tg = check_init_data(str(body.get("init_data", "")), self.s.telegram_token)
         except (PermissionError, ValueError) as e:
-            self.svc.security(f"вход отклонён: неверная подпись Telegram ({self.client_ip(request)})")
+            self._security(f"вход отклонён: неверная подпись Telegram ({self.client_ip(request)})")
             raise web.HTTPUnauthorized(text=str(e))
         uid = int(tg.get("id", 0))
-        if not self.svc.allowed(uid):
-            self.svc.security(f"вход отклонён: нет доступа у {uid} ({self.client_ip(request)})")
+        if self.hub is None and not self.svc.allowed(uid):
+            self._security(f"вход отклонён: нет доступа у {uid} ({self.client_ip(request)})")
             raise web.HTTPForbidden(text=f"Нет доступа. Ваш Telegram id: {uid} — передайте его администратору бота")
         name = " ".join(filter(None, [tg.get("first_name"), tg.get("last_name")])) or tg.get("username", "")
         u = User(uid, name)
-        self.svc.security(f"вход через Telegram: {uid} ({self.client_ip(request)})")
+        self._security(f"вход через Telegram: {uid} ({self.client_ip(request)})")
         return web.json_response({"token": self.issue(u), "user": {"id": u.id, "name": u.name}})
 
     async def auth_link(self, request: web.Request) -> web.Response:
@@ -435,7 +487,7 @@ class WebApp:
             return web.json_response({"ok": True})
         self.revoke(u)
         if not u.demo_login:
-            self.svc.security(f"выход: {u.id} ({self.client_ip(request)})")
+            self._security(f"выход: {u.id} ({self.client_ip(request)})")
         return web.json_response({"ok": True})
 
     async def auth_dev(self, request: web.Request) -> web.Response:
@@ -447,13 +499,20 @@ class WebApp:
     # ------------------------------------------------------------ данные
     async def me(self, request: web.Request) -> web.Response:
         u = self.user(request)
+        saas = self._saas_info(u) if self.hub is not None else None
+        if saas is not None and not u.tenant:
+            return web.json_response({"user": {"id": u.id, "name": u.name, "demo_login": False, "role": "",
+                                               "role_title": "", "admin": False},
+                                      "saas": saas, "demo": False, "today": date.today().isoformat(),
+                                      "org": {"departments": [], "currency": "₸", "restaurant": "", "chain": ""}})
         org = self.svc.org
         deps = org.allowed_departments or org.chain_departments or ([org.restaurant] if org.restaurant else [])
         role = "director" if u.demo_login else self.svc.role(u.id)
         return web.json_response({
             "user": {"id": u.id, "name": u.name, "demo_login": u.demo_login,
                      "role": role, "role_title": ROLES.get(role, "Сотрудник"), "admin": self._admin(u)},
-            "demo": self.s.demo,
+            "demo": self.demo,
+            "saas": saas,
             "org": {"restaurant": org.restaurant, "chain": org.chain_name, "chain_head": org.chain_head,
                     "group": org.group_name, "departments": deps, "currency": org.currency,
                     "upsell_groups": org.upsell_groups, "role": org.role},
@@ -462,7 +521,7 @@ class WebApp:
                 "telegram_send": bool(self.bot) and not u.demo_login,
                 "write": self.svc.writes.enabled,
                 "voice": True,
-                "assistant": bool(os.getenv("ANTHROPIC_API_KEY")),
+                "assistant": bool(os.getenv("ANTHROPIC_API_KEY")) and self.svc.usage.daily_limit >= 0,
             },
             "today": date.today().isoformat(),
         })
@@ -476,7 +535,7 @@ class WebApp:
         if not isinstance(args, dict):
             raise web.HTTPBadRequest(text="Ожидался JSON-объект")
         org = self.svc.org      # у директора и управляющего разные рестораны «по умолчанию» — разные записи кэша
-        key = f"{org.restaurant}|{','.join(org.allowed_departments)}|" + name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        key = f"{u.tenant}|{org.restaurant}|{','.join(org.allowed_departments)}|" + name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         st = self.state(u)
         hit = self.cache.get(key)
         if hit and hit[0] > time.time():
@@ -519,7 +578,7 @@ class WebApp:
             a.chat_id = key
         return web.json_response({
             "text": ans.text,
-            "sources": ans.sources_detail(self.s.demo) if ans.has_sources() else "",
+            "sources": ans.sources_detail(self.demo) if ans.has_sources() else "",
             "source_errors": ans.data_errors(),
             "links": ans.links,
             "images": [{"src": "data:image/png;base64," + base64.b64encode(a.data).decode(), "caption": a.caption}
@@ -588,7 +647,7 @@ class WebApp:
     async def export_xlsx(self, request: web.Request) -> web.Response:
         u = self.user(request)
         title, secs = self._sections(u, await request.json())
-        data = await asyncio.to_thread(build_xlsx, title, secs, self.s.demo)
+        data = await asyncio.to_thread(build_xlsx, title, secs, self.demo)
         fid = secrets.token_urlsafe(24)
         now = time.time()
         self.files = {k: v for k, v in self.files.items() if v[0] > now}
@@ -615,7 +674,7 @@ class WebApp:
     async def export_sheets(self, request: web.Request) -> web.Response:
         u = self.user(request)
         title, secs = self._sections(u, await request.json())
-        url = await self.svc.sheets.export(title + (" (ДЕМО)" if self.s.demo else ""), sheets_blocks(secs))
+        url = await self.svc.sheets.export(title + (" (ДЕМО)" if self.demo else ""), sheets_blocks(secs))
         return web.json_response({"url": url})
 
     async def export_telegram(self, request: web.Request) -> web.Response:
@@ -623,9 +682,9 @@ class WebApp:
         if not self.bot or u.demo_login:
             raise web.HTTPBadRequest(text="Отправка в Telegram доступна при входе через Telegram")
         title, secs = self._sections(u, await request.json())
-        data = await asyncio.to_thread(build_xlsx, title, secs, self.s.demo)
+        data = await asyncio.to_thread(build_xlsx, title, secs, self.demo)
         await self.bot.send_document(u.id, data, self._fname(title),
-                                     caption=title + ("\n🧪 ДЕМО-ДАННЫЕ" if self.s.demo else ""))
+                                     caption=title + ("\n🧪 ДЕМО-ДАННЫЕ" if self.demo else ""))
         return web.json_response({"ok": True})
 
 
@@ -637,7 +696,7 @@ class WebApp:
             raise web.HTTPForbidden(text="Доступом управляет директор")
         if u.demo_login and request.method != "GET":
             # демо-вход открыт всем: через него нельзя выдать себе доступ, который останется после демо
-            self.svc.security(f"демо-вход пытался изменить доступ ({self.client_ip(request)})")
+            self._security(f"демо-вход пытался изменить доступ ({self.client_ip(request)})")
             raise web.HTTPForbidden(text="В демо-входе список доступа только для просмотра — войдите через Telegram")
         return u
 
@@ -647,7 +706,7 @@ class WebApp:
         legacy = [{"id": uid, "name": f"id {uid}", "role": self.svc.role(uid),
                    "role_title": "Директор" if self.svc.role(uid) == "director" else "Все рестораны (из .env)",
                    "restaurants": [], "legacy": True}
-                  for uid in sorted(self.s.telegram_allowed_users) if uid not in listed and not acc.is_blocked(uid)]
+                  for uid in sorted(self.svc.s.telegram_allowed_users) if uid not in listed and not acc.is_blocked(uid)]
         return {"members": [m.out() for m in acc.list()] + legacy, "invites": acc.pending_invites(),
                 "departments": self.svc.all_departments(), "roles": ROLES,
                 "bot": getattr(self.bot, "username", "") or ""}
@@ -670,7 +729,7 @@ class WebApp:
                                  [str(x) for x in b.get("restaurants") or []], self.svc.all_departments())
         except ValueError as e:
             raise web.HTTPBadRequest(text=str(e))
-        self.svc.security(f"доступ: {u.id} выдал {uid} роль {b.get('role')} {b.get('restaurants') or ''}")
+        self._security(f"доступ: {u.id} выдал {uid} роль {b.get('role')} {b.get('restaurants') or ''}")
         return web.json_response(self._access_out())
 
     async def access_delete(self, request: web.Request) -> web.Response:
@@ -682,7 +741,7 @@ class WebApp:
             self.svc.access.remove(uid)
         except ValueError as e:
             raise web.HTTPBadRequest(text=str(e))
-        self.svc.security(f"доступ: {u.id} убрал доступ у {uid}")
+        self._security(f"доступ: {u.id} убрал доступ у {uid}")
         return web.json_response(self._access_out())
 
     async def access_invite(self, request: web.Request) -> web.Response:
@@ -693,7 +752,7 @@ class WebApp:
                                           str(b.get("name", "")), u.id, self.svc.all_departments())
         except ValueError as e:
             raise web.HTTPBadRequest(text=str(e))
-        self.svc.security(f"доступ: {u.id} создал приглашение, роль {b.get('role')} {b.get('restaurants') or ''}")
+        self._security(f"доступ: {u.id} создал приглашение, роль {b.get('role')} {b.get('restaurants') or ''}")
         bot = getattr(self.bot, "username", "") or ""
         return web.json_response({**self._access_out(), "code": code,
                                   "url": f"https://t.me/{bot}?start=inv_{code}" if bot else ""})
@@ -708,7 +767,7 @@ class WebApp:
         return self._admin(u) and not u.demo_login
 
     def _admin(self, u: User) -> bool:
-        return (u.demo_login and self.s.demo) or self.svc.is_admin(u.id)
+        return (u.demo_login and self.s.demo and self.hub is None) or self.svc.is_admin(u.id)
 
     def _tpl_out(self, t: dict, u: User) -> dict:
         return {**t, "mine": t.get("owner") == u.id,
@@ -796,6 +855,264 @@ class WebApp:
         await self.svc.send_mailing(s, datetime.now(self.svc.tz).date())
         return web.json_response({"ok": True})
 
+    # ------------------------------------------------------------ режим сервиса: регистрация, компания, подписка
+    def _saas_info(self, u: User) -> dict[str, Any]:
+        from ..saas import plans, trial_days
+        hub = self.hub
+        t = hub.tenant(u.tenant) if u.tenant else None
+        director = bool(t) and self.svc.is_admin(u.id)
+        pub = t.public() if t else None
+        if pub and not director:            # адрес и логин iiko — только директору
+            pub = {k: v for k, v in pub.items() if k not in ("iiko_url", "iiko_login", "contact")}
+        return {
+            "tenant": pub,
+            "tenants": [{"id": x.id, "name": x.name} for x in hub.tenants_of(u.id)],
+            "director": director,
+            "super": u.id in hub.admins,
+            "support": os.getenv("SAAS_SUPPORT", "").strip(),
+            "trial_days": trial_days(),
+            "plans": [{"id": k, **{f: v.get(f) for f in ("title", "price", "ai_per_day", "assistant", "features")}}
+                      for k, v in plans().items() if v.get("public", True)],
+        }
+
+    def _need_saas(self) -> None:
+        if self.hub is None:
+            raise web.HTTPNotFound(text="Регистрация доступна только в режиме сервиса (SAAS_MODE=true)")
+
+    def _signup_limit(self, u: User) -> None:
+        lim = self.limits.setdefault("signup", RateLimit(int(os.getenv("SAAS_SIGNUP_PER_MIN", "6"))))
+        if not lim.hit(f"u:{u.id}"):
+            raise web.HTTPTooManyRequests(text="Слишком много попыток — подождите минуту")
+
+    async def _probe(self, body: dict, keep_password: str = "") -> tuple[str, str, str, list[str]]:
+        from ..saas import check_iiko_url, probe_iiko
+        url = await asyncio.to_thread(check_iiko_url, str(body.get("iiko_url", "")))
+        login = str(body.get("login", "")).strip()[:100]
+        password = str(body.get("password", ""))[:200] or keep_password
+        if not login or not password:
+            raise web.HTTPBadRequest(text="Нужны логин и пароль iiko")
+        info = await probe_iiko(url, login, password)
+        return url, login, password, info["departments"]
+
+    async def signup_check(self, request: web.Request) -> web.Response:
+        """Шаг 1 регистрации: проверить подключение к iiko и показать рестораны."""
+        self._need_saas()
+        u = self.user(request)
+        self._signup_limit(u)
+        url, _, _, deps = await self._probe(await request.json())
+        self._security(f"регистрация: {u.id} проверил подключение к {url}")
+        return web.json_response({"iiko_url": url, "departments": deps})
+
+    async def signup(self, request: web.Request) -> web.Response:
+        """Шаг 2: создать компанию. Человек становится её директором, начинается пробный период."""
+        self._need_saas()
+        u = self.user(request)
+        self._signup_limit(u)
+        b = await request.json()
+        name, contact = str(b.get("name", "")).strip(), str(b.get("contact", "")).strip()
+        if b.get("demo"):
+            t = self.hub.create(u.id, u.name, name or "Демо-ресторан", departments=["Ресторан А", "Ресторан Б"],
+                                demo=True, contact=contact)
+        else:
+            if not contact:
+                raise web.HTTPBadRequest(text="Укажите телефон или e-mail для связи")
+            url, login, password, found = await self._probe(b)
+            deps = [str(d) for d in b.get("departments") or [] if str(d) in found]
+            if not deps:
+                raise web.HTTPBadRequest(text="Выберите рестораны из списка")
+            t = self.hub.create(u.id, u.name, name, iiko_url=url, iiko_login=login, iiko_password=password,
+                                departments=deps, contact=contact)
+        self._security(f"регистрация: {u.id} создал компанию {t.id} «{t.name}»" + (" (демо)" if t.demo else ""))
+        return web.json_response({"ok": True, "tenant": t.public()})
+
+    def _tenant_director(self, request: web.Request) -> tuple[User, Any]:
+        self._need_saas()
+        u = self.user(request)
+        if not u.tenant or not self.svc.is_admin(u.id):
+            raise web.HTTPForbidden(text="Настройки компании меняет директор")
+        return u, self.hub.tenant(u.tenant)
+
+    async def tenant_get(self, request: web.Request) -> web.Response:
+        u, t = self._tenant_director(request)
+        available: list[str] = list(t.departments)
+        if not t.demo:
+            try:
+                deps = await asyncio.wait_for(self.svc.iiko.departments(), timeout=30)
+                available = sorted({str(d.get("name")) for d in deps if d.get("type") == "DEPARTMENT"} | set(t.departments),
+                                   key=str.casefold)
+            except Exception as e:  # noqa: BLE001 — iiko недоступен: показываем то, что выбрано
+                log.info("список ресторанов из iiko: %s", e)
+        o = t.org or {}
+        return web.json_response({
+            "tenant": t.public(), "available_departments": available,
+            "settings": {k: o.get(k, d) for k, d in (("currency", "₸"), ("upsell_groups", []), ("upsell_dishes", []),
+                                                    ("set_groups", []), ("aliases", {}), ("plans", {}),
+                                                    ("abc_a", 80), ("abc_b", 95), ("kitchen_bar_field", "DishCategory"))},
+        })
+
+    @staticmethod
+    def _str_list(v: Any, n: int = 100) -> list[str]:
+        return [str(x).strip()[:120] for x in (v if isinstance(v, list) else []) if str(x).strip()][:n]
+
+    async def tenant_save(self, request: web.Request) -> web.Response:
+        """Название, рестораны и настройки отчётов (допродажи, сеты, планы, псевдонимы)."""
+        u, t = self._tenant_director(request)
+        b = await request.json()
+        fields: dict[str, Any] = {}
+        if "name" in b:
+            name = " ".join(str(b["name"]).split())[:80]
+            if not name:
+                raise web.HTTPBadRequest(text="Название не может быть пустым")
+            fields["name"] = name
+        if "contact" in b:
+            fields["contact"] = str(b["contact"]).strip()[:120]
+        if "departments" in b:
+            deps = self._str_list(b["departments"], 200)
+            if not deps:
+                raise web.HTTPBadRequest(text="Выберите хотя бы один ресторан")
+            if not t.demo:
+                known = {str(d.get("name")) for d in await self.svc.iiko.departments() if d.get("type") == "DEPARTMENT"}
+                bad = [d for d in deps if d not in known]
+                if bad:
+                    raise web.HTTPBadRequest(text=f"Нет в iiko: {', '.join(bad)}")
+            fields["departments"] = deps
+        if isinstance(b.get("settings"), dict):
+            st, org = b["settings"], dict(t.org or {})
+            for k in ("upsell_groups", "upsell_dishes", "set_groups"):
+                if k in st:
+                    org[k] = self._str_list(st[k])
+            if "currency" in st:
+                org["currency"] = str(st["currency"]).strip()[:5] or "₸"
+            if "aliases" in st and isinstance(st["aliases"], dict):
+                org["aliases"] = {str(k).strip()[:80]: str(v).strip()[:120] for k, v in list(st["aliases"].items())[:50]
+                                  if str(k).strip() and str(v).strip()}
+            if "plans" in st and isinstance(st["plans"], dict):
+                plans_: dict[str, dict[str, float]] = {}
+                for m, per in list(st["plans"].items())[:36]:
+                    try:
+                        date.fromisoformat(str(m) + "-01")
+                    except ValueError:
+                        raise web.HTTPBadRequest(text=f"Месяц плана — ГГГГ-ММ, получено «{m}»")
+                    if isinstance(per, dict):
+                        try:
+                            vals = {str(d)[:120]: float(v) for d, v in per.items() if v not in (None, "")}
+                        except (TypeError, ValueError):
+                            raise web.HTTPBadRequest(text="План — число")
+                        if any(v < 0 for v in vals.values()):
+                            raise web.HTTPBadRequest(text="План не может быть отрицательным")
+                        if vals:
+                            plans_[str(m)] = vals
+                org["plans"] = plans_
+            for k, lo, hi in (("abc_a", 1, 99), ("abc_b", 2, 100)):
+                if k in st:
+                    try:
+                        org[k] = min(hi, max(lo, float(st[k])))
+                    except (TypeError, ValueError):
+                        raise web.HTTPBadRequest(text="Пороги ABC — числа")
+            if float(org.get("abc_a", 80)) >= float(org.get("abc_b", 95)):
+                raise web.HTTPBadRequest(text="Порог A должен быть меньше порога B")
+            if st.get("kitchen_bar_field") in ("DishCategory", "CookingPlaceType"):
+                org["kitchen_bar_field"] = st["kitchen_bar_field"]
+            fields["org"] = org
+        t = self.hub.update(t.id, **fields)
+        self._security(f"компания {t.id}: {u.id} изменил настройки ({', '.join(fields)})")
+        return web.json_response({"ok": True, "tenant": t.public()})
+
+    async def tenant_iiko(self, request: web.Request) -> web.Response:
+        """Сменить адрес, логин или пароль iiko (с проверкой подключения)."""
+        u, t = self._tenant_director(request)
+        if t.demo:
+            raise web.HTTPBadRequest(text="Это демо-компания: подключите свой iiko через новую регистрацию")
+        self._signup_limit(u)
+        b = await request.json()
+        old = self.hub.vault.decrypt(t.iiko_password) if t.iiko_password and not b.get("password") else ""
+        url, login, password, found = await self._probe(b, keep_password=old)
+        deps = [d for d in t.departments if d in found]
+        if not deps:
+            raise web.HTTPBadRequest(text="В этом iiko нет выбранных ресторанов — выберите их заново после подключения")
+        self.hub.update(t.id, iiko_url=url, iiko_login=login, iiko_password=password, departments=deps)
+        self._security(f"компания {t.id}: {u.id} сменил подключение к iiko ({url})")
+        return web.json_response({"ok": True, "departments": found})
+
+    async def tenant_switch(self, request: web.Request) -> web.Response:
+        self._need_saas()
+        u = self.user(request)
+        t = self.hub.switch(u.id, str((await request.json()).get("id", "")))
+        return web.json_response({"ok": True, "tenant": {"id": t.id, "name": t.name}})
+
+    def _super(self, request: web.Request) -> User:
+        self._need_saas()
+        u = self.user(request)
+        if u.id not in self.hub.admins:
+            raise web.HTTPForbidden(text="Только для владельца сервиса")
+        return u
+
+    async def admin_list(self, request: web.Request) -> web.Response:
+        self._super(request)
+        rows = [self.hub.stats(t) for t in self.hub.registry.all(with_deleted=request.query.get("all") == "1")]
+        rows.sort(key=lambda r: -r["created"])
+        active = [r for r in rows if r["active"]]
+        from ..saas import STATUSES, plans
+        return web.json_response({
+            "tenants": rows, "plans": {k: v.get("title", k) for k, v in plans().items()}, "statuses": STATUSES,
+            "summary": {"всего": len(rows), "активных": len(active),
+                        "платящих": sum(1 for r in active if r["status"] == "active"),
+                        "на_пробном": sum(1 for r in active if r["status"] == "trial"),
+                        "выручка_в_месяц": sum(r["price_month"] for r in active if r["status"] == "active"),
+                        "ии_usd_30д": round(sum(r["ai_usd_30d"] for r in rows), 2)},
+        })
+
+    async def admin_update(self, request: web.Request) -> web.Response:
+        """Владелец сервиса: продлить, сменить тариф, приостановить, удалить, заметка."""
+        from ..saas import plans
+        u = self._super(request)
+        tid = request.match_info["id"]
+        t = self.hub.registry.tenants.get(tid)
+        if t is None:
+            raise web.HTTPNotFound(text="Нет такой компании")
+        b = await request.json()
+        action, fields = str(b.get("action", "")), {}
+        today = date.today()
+        if action == "extend":
+            try:
+                days = int(b.get("days", 30))
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(text="Дни — число")
+            if not 1 <= days <= 3660:
+                raise web.HTTPBadRequest(text="От 1 до 3660 дней")
+            base = max(t.until() or today - timedelta(days=1), today - timedelta(days=1))
+            fields["paid_until"] = (base + timedelta(days=days)).isoformat()
+            if t.status in ("trial", "suspended") and t.plan != "trial":
+                fields["status"] = "active"
+            elif t.status == "suspended":
+                fields["status"] = "trial"
+        elif action == "paid_until":
+            try:
+                fields["paid_until"] = date.fromisoformat(str(b.get("date"))).isoformat()
+            except ValueError:
+                raise web.HTTPBadRequest(text="Дата — ГГГГ-ММ-ДД")
+        elif action == "plan":
+            plan = str(b.get("plan", ""))
+            if plan not in plans():
+                raise web.HTTPBadRequest(text="Нет такого тарифа")
+            fields["plan"] = plan
+            if plan != "trial" and t.status == "trial":
+                fields["status"] = "active"
+        elif action == "status":
+            st = str(b.get("status", ""))
+            if st not in ("trial", "active", "suspended"):
+                raise web.HTTPBadRequest(text="Статус: trial, active или suspended")
+            fields["status"] = st
+        elif action == "note":
+            fields["note"] = str(b.get("note", ""))[:500]
+        elif action == "delete":
+            fields["status"] = "deleted"
+        else:
+            raise web.HTTPBadRequest(text="Неизвестное действие")
+        t = self.hub.update(tid, **fields)
+        self._security(f"владелец сервиса {u.id}: компания {tid} — {action} {fields}")
+        return web.json_response({"tenant": self.hub.stats(t)})
+
 
 async def main() -> None:
     """Только веб-приложение, без Telegram-бота: python -m iikobot.web"""
@@ -803,14 +1120,24 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # httpx пишет каждый адрес запроса, а в адресе входа в iiko — хэш пароля и ключ сессии: не в лог
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    from ..saas import Hub, saas_enabled
     s = Settings.from_env()
-    svc = Services(s)
-    app = WebApp(s, svc)
-    runner = await app.start()
-    svc.start_background()
+    if saas_enabled():
+        hub = Hub(s)
+        hub.import_legacy(set(hub.admins))
+        app = WebApp(s, hub.proxy, hub=hub)
+        runner = await app.start()
+        hub.start_background()
+        closer = hub.close
+    else:
+        svc = Services(s)
+        app = WebApp(s, svc)
+        runner = await app.start()
+        svc.start_background()
+        closer = svc.close
     print(f"Откройте http://localhost:{app.port}" + (" — демо-вход доступен" if s.demo else ""))
     try:
         await asyncio.Event().wait()
     finally:
         await runner.cleanup()
-        await svc.close()
+        await closer()

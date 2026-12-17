@@ -581,3 +581,27 @@ html.sheet-open, html.sheet-open body { overflow: hidden; }
 /* «Требует внимания»: нажимается вся строка, а не мелкая ссылка справа */
 .alerts li { position: relative; }
 .alerts li .go::after { content: ""; position: absolute; inset: 0; }
+
+/* ---------------------------------------------------------------- режим сервиса: регистрация, подписка, клиенты */
+.login-box.wide { width: min(560px, 100%); }
+.field textarea { border: 1px solid var(--rule); background: var(--surface); border-radius: var(--r-ctl); padding: 8px 10px; font-size: 15px; width: 100%; resize: vertical; }
+.field textarea:focus, .field input:focus, .field select:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+.plans { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.plan-card { display: grid; gap: 6px; align-content: start; padding: 14px var(--pad); border: 1px solid var(--rule); border-radius: var(--r-panel); background: var(--surface); }
+.plan-card .price { font-size: 20px; font-weight: 650; }
+.plan-card .price small { font-size: 13px; font-weight: 400; color: var(--muted); }
+.plan-card ul { margin: 4px 0 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); display: grid; gap: 3px; }
+.trial-bar { display: block; margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 500; text-decoration: none; }
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: 15px; }
+.kv:last-child { border-bottom: 0; }
+.kv span { color: var(--muted); }
+.tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin-bottom: 14px; }
+.tile { display: grid; gap: 2px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r-panel); background: var(--surface); }
+.tile span { font-size: 13px; color: var(--muted); }
+.tile b { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.person.tenant { flex-wrap: wrap; align-items: flex-start; }
+.person.tenant .who span { font-size: 13px; color: var(--muted); }
+.person.tenant .who span.neg { color: var(--negative); }
+.person.tenant.editing .who, .adm-edit { flex-basis: 100%; }
+.admin-page { max-width: 900px; margin: 0 auto; padding: 16px; }
+.form + .form, .panel.form + .panel.form { margin-top: var(--gap); }

@@ -841,8 +841,13 @@ export async function more(root, q, ctx) {
       <a href="#/stock">${icon('box')}Склад<span class="chev">${icon('chevron', 18)}</span></a>
       <a href="#/staff">${icon('users')}Сотрудники<span class="chev">${icon('chevron', 18)}</span></a>
     </div>
-    ${me.user.admin ? `<h2 class="section-title">Управление</h2>
-    <div class="menu-list"><a href="#/access">${icon('users')}Доступ: директор и управляющие<span class="chev">${icon('chevron', 18)}</span></a></div>` : ''}
+    ${me.user.admin || me.saas ? `<h2 class="section-title">Управление</h2>
+    <div class="menu-list">
+      ${me.user.admin ? `<a href="#/access">${icon('users')}Доступ: директор и управляющие<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
+      ${me.saas?.director ? `<a href="#/company">${icon('store')}Компания: рестораны, планы, допродажи<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
+      ${me.saas ? `<a href="#/subscription">${icon('cash')}Подписка${me.saas.tenants.length > 1 ? ' и мои компании' : ''}<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
+      ${me.saas?.super ? `<a href="#/admin">${icon('users')}Клиенты сервиса<span class="chev">${icon('chevron', 18)}</span></a>` : ''}
+    </div>` : ''}
     <h2 class="section-title">Приложение</h2>
     <div class="menu-list">
       ${ctx.canInstall() ? `<button id="install">${icon('install')}Установить на экран «Домой»</button>` : ''}
