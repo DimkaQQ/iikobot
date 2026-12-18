@@ -603,6 +603,8 @@ class WebApp:
                      "role": role, "role_title": ROLES.get(role, "Сотрудник"), "admin": self._admin(u)},
             "demo": self.demo,
             "saas": saas,
+            # касса компании: у Poster нет кассовых смен iiko, явок, складов iiko и удалений — их разделы скрываются
+            "pos": "poster" if str(getattr(self.svc.s, "iiko_url", "")).startswith("poster://") else "iiko",
             "org": {"restaurant": org.restaurant, "chain": org.chain_name, "chain_head": org.chain_head,
                     "group": org.group_name, "departments": deps, "currency": org.currency,
                     "upsell_groups": org.upsell_groups, "role": org.role},
@@ -976,6 +978,16 @@ class WebApp:
 
     async def _probe(self, body: dict, keep_password: str = "") -> tuple[str, str, str, list[str]]:
         from ..saas import check_iiko_url, probe_iiko
+        if str(body.get("system", "")) == "poster" or str(body.get("iiko_url", "")).startswith("poster://"):
+            from ..poster import probe_poster
+            token = str(body.get("token") or body.get("password") or "").strip()[:200] or keep_password
+            if not token:
+                raise web.HTTPBadRequest(text="Нужен токен Poster")
+            try:
+                info = await probe_poster(token)
+            except ValueError as e:
+                raise web.HTTPBadRequest(text=str(e))
+            return "poster://", "poster", token, info["departments"]
         raw = str(body.get("iiko_url", "")).strip()
         url = await asyncio.to_thread(check_iiko_url, raw)
         login = str(body.get("login", "")).strip()[:100]

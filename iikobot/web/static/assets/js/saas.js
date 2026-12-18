@@ -23,16 +23,16 @@ function shellBox(app, body) {
 // ---------------------------------------------------------------- регистрация
 export function onboarding(app, onDone) {
   const S = state.me.saas;
-  const f = { name: '', contact: '', iiko_url: '', login: '', password: '', departments: [], found: null };
+  const f = { name: '', contact: '', system: 'iiko', iiko_url: '', login: '', password: '', token: '', departments: [], found: null };
   let step = 1;
   const draw = () => {
     if (step === 1) {
       shellBox(app, `<p class="stepper"><span class="on"></span><span></span> Шаг 1 из 2: о компании</p><h1>Подключите свой ресторан</h1>
-        <p>Отчёты, аналитика и ассистент по вашим данным из iiko. ${S.trial_days} дней бесплатно, без карты.</p>
+        <p>Отчёты, аналитика и ассистент по вашим данным из iiko или Poster. ${S.trial_days} дней бесплатно, без карты.</p>
         <div class="form">
           <label class="field"><span>Название ресторана или сети</span><input id="name" maxlength="80" autocomplete="organization" placeholder="Как вас знают гости" value="${esc(f.name)}"></label>
           <label class="field"><span>Телефон или e-mail для связи</span><input id="contact" maxlength="120" autocomplete="tel" placeholder="+7 700 000 00 00" value="${esc(f.contact)}"></label>
-          <button class="btn primary full" id="next">${icon('store', 18)}Подключить iiko</button>
+          <button class="btn primary full" id="next">${icon('store', 18)}Подключить кассу</button>
           <button class="btn full" id="demo">Сначала посмотреть на демо-данных</button>
         </div>
         ${S.plans.length ? `<h2 class="section-title">Тарифы после пробного периода</h2>${plansHTML(S.plans)}` : ''}
@@ -51,29 +51,43 @@ export function onboarding(app, onDone) {
         } catch (er) { toast(er.message, 'error'); done(B); }
       });
     } else {
-      shellBox(app, `<p class="stepper"><span class="on"></span><span class="on"></span> Шаг 2 из 2: подключение iiko</p><h1>Вход в iiko</h1>
-        <p>Те же данные, что при входе в iikoOffice. Лучше завести отдельного пользователя с правом смотреть отчёты.</p>
-        <div class="form">
+      const poster = f.system === 'poster';
+      const sysSeg = `<div class="field"><span>Какая у вас касса</span><div class="seg seg-wide" role="radiogroup" aria-label="Касса">${[['iiko', 'iiko'], ['poster', 'Poster']].map(([k, t]) => `<button type="button" role="radio" data-sys="${k}" aria-checked="${f.system === k}" class="${f.system === k ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
+      const fields = poster ? `
+          <label class="field"><span>Токен Poster</span><input id="token" autocomplete="off" spellcheck="false" placeholder="123456:abcdef…" value="${esc(f.token)}">
+            <small class="hint">Где взять: в админ-панели Poster откройте «Доступ» → «Интеграции» → «Личная интеграция» и скопируйте токен. Зайти должен владелец аккаунта.</small></label>` : `
           <label class="field"><span>Адрес сервера iiko</span><input id="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://название.iiko.it" value="${esc(f.iiko_url)}">
             <small class="hint">Где посмотреть: в iikoOffice на экране входа, поле «Сервер». Бывает вида название.iiko.it или адрес с портом, например 85.12.34.56:8080.</small></label>
           <label class="field"><span>Логин iikoOffice</span><input id="login" autocomplete="username" spellcheck="false" value="${esc(f.login)}"></label>
-          <label class="field"><span>Пароль</span><input id="password" type="password" autocomplete="current-password" value="${esc(f.password)}"></label>
+          <label class="field"><span>Пароль</span><input id="password" type="password" autocomplete="current-password" value="${esc(f.password)}"></label>`;
+      shellBox(app, `<p class="stepper"><span class="on"></span><span class="on"></span> Шаг 2 из 2: подключение кассы</p><h1>${poster ? 'Подключение Poster' : 'Вход в iiko'}</h1>
+        <p>${poster ? 'Нужен только токен доступа: по нему мы читаем продажи, меню и сотрудников. Менять что-то в Poster бот не будет.' : 'Те же данные, что при входе в iikoOffice. Лучше завести отдельного пользователя с правом смотреть отчёты.'}</p>
+        <div class="form">
+          ${sysSeg}${fields}
           <button class="btn ${f.found ? '' : 'primary'} full" id="check">${icon('refresh', 18)}${f.found ? 'Проверить снова' : 'Проверить подключение'}</button>
-          ${f.found ? `<div class="field"><span>Какие рестораны подключить</span><div class="chips">${chips('dep', f.found, f.departments)}</div></div>
+          ${f.found ? `<div class="field"><span>Какие ${poster ? 'заведения' : 'рестораны'} подключить</span><div class="chips">${chips('dep', f.found, f.departments)}</div></div>
             <button class="btn primary full" id="create">${icon('check', 18)}Готово — начать пробный период</button>` : ''}
           <button class="link-btn" id="back">← Назад</button>
         </div>
-        <p class="hint">Пароль хранится на сервере в зашифрованном виде и используется только для чтения отчётов.</p>
+        <p class="hint">${poster ? 'Токен' : 'Пароль'} хранится на сервере в зашифрованном виде и используется только для чтения отчётов.</p>
         ${foot()}`);
-      const read = () => { f.iiko_url = $(app, '#url').value.trim(); f.login = $(app, '#login').value.trim(); f.password = $(app, '#password').value; };
+      const read = () => {
+        if (poster) { f.token = $(app, '#token').value.trim(); return; }
+        f.iiko_url = $(app, '#url').value.trim(); f.login = $(app, '#login').value.trim(); f.password = $(app, '#password').value;
+      };
+      const creds = () => (poster ? { system: 'poster', token: f.token } : { iiko_url: f.iiko_url, login: f.login, password: f.password });
+      app.querySelectorAll('[data-sys]').forEach((b) => b.addEventListener('click', () => {
+        read(); if (f.system !== b.dataset.sys) { f.system = b.dataset.sys; f.found = null; f.departments = []; } draw();
+      }));
       $(app, '#back').addEventListener('click', () => { read(); step = 1; draw(); });
       $(app, '#check').addEventListener('click', async (e) => { const B = e.currentTarget;
         read();
-        if (!f.iiko_url || !f.login || !f.password) return toast('Заполните адрес, логин и пароль');
-        busy(B, 'Подключаюсь к iiko…');
+        if (poster ? !f.token : (!f.iiko_url || !f.login || !f.password)) return toast(poster ? 'Вставьте токен Poster' : 'Заполните адрес, логин и пароль');
+        busy(B, poster ? 'Подключаюсь к Poster…' : 'Подключаюсь к iiko…');
         try {
-          const r = await api('/api/signup/check', { iiko_url: f.iiko_url, login: f.login, password: f.password });
-          f.iiko_url = r.iiko_url; f.found = r.departments;
+          const r = await api('/api/signup/check', creds());
+          if (!poster) f.iiko_url = r.iiko_url;
+          f.found = r.departments;
           f.departments = r.departments.length === 1 ? [...r.departments] : f.departments.filter((d) => r.departments.includes(d));
           haptic('success'); draw();
         } catch (er) { toast(er.message, 'error'); done(B); }
@@ -83,7 +97,7 @@ export function onboarding(app, onDone) {
         if (!f.departments.length) return toast('Выберите хотя бы один ресторан');
         busy(B, 'Создаю…');
         try {
-          await api('/api/signup', { name: f.name, contact: f.contact, iiko_url: f.iiko_url, login: f.login, password: f.password, departments: f.departments });
+          await api('/api/signup', { name: f.name, contact: f.contact, ...creds(), departments: f.departments });
           haptic('success'); onDone();
         } catch (er) { toast(er.message, 'error'); done(B); }
       });
@@ -202,6 +216,7 @@ export async function company(root) {
   let C;
   try { C = await api('/api/tenant'); } catch (e) { root.innerHTML = `<header class="page-head"><h1>Компания</h1></header><p class="empty">${esc(e.message)}</p>`; return; }
   const t = C.tenant, st = C.settings, deps = t.departments, cur = st.currency || '₸';
+  const isPoster = String(t.iiko_url || '').startsWith('poster://');
   const months = (() => { const d = new Date(state.me.today + 'T00:00:00'); const a = []; for (let i = 0; i < 3; i++) { const x = new Date(d.getFullYear(), d.getMonth() + i, 1); a.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`); } return a; })();
   const monthName = (m) => new Date(m + '-01T00:00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
   const aliasesOf = (d) => Object.entries(st.aliases || {}).filter(([, v]) => v === d).map(([k]) => k).join(', ');
@@ -242,11 +257,13 @@ export async function company(root) {
     </section>
     <div class="save-bar"><button class="btn primary" id="c-save">${icon('check', 18)}Сохранить изменения</button></div>
     <section class="panel form" id="co-iiko">
-      <div class="panel-head"><h2>Подключение к iiko</h2></div>
+      <div class="panel-head"><h2>${isPoster ? 'Подключение к Poster' : 'Подключение к iiko'}</h2></div>
       ${t.demo ? '<p class="notice"><span>Это демо-компания с выдуманными данными. Чтобы увидеть свои цифры, подключите свой iiko в разделе «Подписка» → «Подключить ещё одну компанию».</span></p>' : `
+      ${isPoster ? `<p class="hint">Данные берутся из Poster по токену «Личной интеграции».</p>
+      <label class="field"><span>Новый токен Poster</span><input id="i-pass" autocomplete="off" spellcheck="false" placeholder="Оставьте пустым, чтобы не менять"></label>` : `
       <label class="field"><span>Адрес сервера iiko</span><input id="i-url" inputmode="url" autocomplete="url" value="${esc(t.iiko_url || '')}"></label>
       <label class="field"><span>Логин</span><input id="i-login" autocomplete="username" spellcheck="false" value="${esc(t.iiko_login || '')}"></label>
-      <label class="field"><span>Новый пароль</span><input id="i-pass" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять"></label>
+      <label class="field"><span>Новый пароль</span><input id="i-pass" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять"></label>`}
       <div class="actions"><button class="btn" id="i-save">${icon('refresh', 18)}Проверить и сохранить</button></div>`}
     </section>`;
 
@@ -305,9 +322,10 @@ export async function company(root) {
   });
   $(root, '#i-save')?.addEventListener('click', async (e) => {
     const B = e.currentTarget;
-    busy(B, 'Подключаюсь к iiko…');
+    busy(B, isPoster ? 'Подключаюсь к Poster…' : 'Подключаюсь к iiko…');
     try {
-      await api('/api/tenant/iiko', { iiko_url: $(root, '#i-url').value, login: $(root, '#i-login').value, password: $(root, '#i-pass').value });
+      await api('/api/tenant/iiko', isPoster ? { system: 'poster', token: $(root, '#i-pass').value.trim() }
+        : { iiko_url: $(root, '#i-url').value, login: $(root, '#i-login').value, password: $(root, '#i-pass').value });
       clearData(); haptic('success'); toast('Подключение сохранено', 'success'); $(root, '#i-pass').value = '';
     } catch (er) { toast(er.message, 'error'); }
     done(B);
@@ -344,7 +362,7 @@ export async function admin(root, back) {
       <span class="${t.active ? '' : 'neg'}">${esc(t.status_title)}${t.plan !== 'trial' ? ' · ' + esc(t.plan_title) : ''} · ${t.paid_until ? 'до ' + fmtDate(t.paid_until) : 'без срока'}${t.days_left != null && t.active ? ` (${t.days_left} ${days(t.days_left)})` : ''}</span>
       <span>${t.restaurants} рест. · ${t.members} чел. · ${t.price_month ? money(t.price_month) + '/мес' : 'бесплатно'} · ИИ $${t.ai_usd_30d}${t.last_activity ? ' · был ' + new Date(t.last_activity * 1000).toLocaleDateString('ru-RU') : ''}</span>
       ${open === t.id ? `<span>Контакт: ${esc(t.contact || '—')} · Telegram id владельца: ${t.owner} · id ${esc(t.id)}</span>
-        <span>${esc(t.departments.join(', '))}${t.iiko_url ? ' · ' + esc(t.iiko_url) : ''}</span>` : ''}
+        <span>${esc(t.departments.join(', '))}${t.iiko_url ? ' · ' + esc(String(t.iiko_url).startsWith('poster://') ? 'Poster' : t.iiko_url) : ''}</span>` : ''}
     </div>
     ${open === t.id ? `<div class="form adm-edit">
       <div class="actions"><button class="btn primary" data-act="extend" data-days="30">+30 дней</button><button class="btn" data-act="extend" data-days="90">+90</button><button class="btn" data-act="extend" data-days="365">+год</button></div>

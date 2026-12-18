@@ -1,7 +1,7 @@
 // Оболочка: вход, навигация, период и рестораны, установка PWA.
 import {
   PRESETS, allDeps, api, backButton, clearData, deps, esc, fmtRange, haptic, icon, inTelegram, initTelegram,
-  logout, mark, openLink, parseISO, persist, range, scopeLabel, setToken, sheet, state, tg, toast,
+  logout, mark, openLink, parseISO, persist, range, scopeLabel, setToken, sheet, shown, src, state, tg, toast,
 } from './core.js';
 import * as V from './views.js';
 import { access } from './access.js';
@@ -47,7 +47,7 @@ const initials = (n) => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
   const [name, qs] = h.split('?');
-  return { name: ROUTES[name] ? name : 'overview', q: new URLSearchParams(qs || '') };
+  return { name: ROUTES[name] && shown(name) ? name : 'overview', q: new URLSearchParams(qs || '') };
 }
 
 // ---------------------------------------------------------------- вход
@@ -96,7 +96,7 @@ function login(msg = '') {
   app.innerHTML = loginShell(`
     <h1>Цифры ресторана из iiko — в одном месте</h1>
     <p>Сводка, продажи, команда, касса и склад. Отчёты в Excel и Google Таблицы. Ассистент, которому можно сказать голосом.</p>
-    ${c.saas ? '<p>Войдите через Telegram и подключите свой iiko — это займёт пару минут. Первые две недели бесплатно.</p>' : ''}
+    ${c.saas ? '<p>Войдите через Telegram и подключите свой iiko или Poster — это займёт пару минут. Первые две недели бесплатно.</p>' : ''}
     ${msg ? `<div class="notice">${esc(msg)}</div>` : ''}
     <div class="actions" style="display:grid;gap:10px">
       ${c.bot ? `<button class="btn primary block" id="tg">${icon('plane', 18)}Войти через Telegram</button>` : ''}
@@ -133,7 +133,7 @@ function login(msg = '') {
 function shell() {
   const me = state.me;
   const navLink = (k) => `<a class="nav" href="#/${k}" data-r="${k}" title="${esc(ROUTES[k][4])}">${icon(ROUTES[k][1], 18)}${ROUTES[k][0]}</a>`;
-  const groups = [...NAV, ...(manageItems(me).length ? [['Управление', manageItems(me)]] : [])];
+  const groups = [...NAV.map(([g, ks]) => [g, ks.filter(shown)]).filter(([, ks]) => ks.length), ...(manageItems(me).length ? [['Управление', manageItems(me)]] : [])];
   const company = me.saas?.tenant?.name || me.org.chain || me.org.restaurant || '';
   app.innerHTML = `
     <div class="shell">
@@ -152,7 +152,7 @@ function shell() {
           <button class="chip-select period-chip" id="period-btn" aria-haspopup="dialog">${icon('calendar', 18)}<span id="period-label"></span>${icon('down', 16)}</button>
           <span class="spacer"></span>
           ${me.demo && !me.saas ? '<span class="demo-badge">Демо</span>' : ''}
-          <button class="icon-btn" id="reload" aria-label="Обновить данные" title="Обновить данные из iiko">${icon('refresh', 20)}</button>
+          <button class="icon-btn" id="reload" aria-label="Обновить данные" title="Обновить данные из ${src()}">${icon('refresh', 20)}</button>
         </div>
         <div id="banner"></div>
         <div id="period"></div>
@@ -163,7 +163,7 @@ function shell() {
   document.getElementById('scope').addEventListener('click', openScope);
   document.getElementById('period-btn').addEventListener('click', openPeriod);
   document.getElementById('account').addEventListener('click', openAccount);
-  document.getElementById('reload').addEventListener('click', () => { clearData(); haptic('light'); toast('Загружаю свежие данные из iiko'); render(); });
+  document.getElementById('reload').addEventListener('click', () => { clearData(); haptic('light'); toast(`Загружаю свежие данные из ${src()}`); render(); });
   render();
 }
 

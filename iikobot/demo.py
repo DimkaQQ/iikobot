@@ -67,6 +67,77 @@ MENU = [(n, g, c, price * PRICE_K, cost * PRICE_K, w) for n, g, c, price, cost, 
 GOODS = [(n, u, price * PRICE_K, where, norm) for n, u, price, where, norm in GOODS]
 
 
+def parse_olap_date(v, field: str) -> date:
+    s = str(v or "")
+    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            pass
+    raise ValueError(f"Cannot parse date '{s}' in filter {field}: expected yyyy-MM-dd or yyyy-MM-ddTHH:mm:ss.SSS")
+
+
+def olap_sales(body: dict, cols: dict, rows_for, who: str = "Здесь") -> list[dict]:
+    """OLAP-отчёт SALES над строками-позициями чеков, строго как iiko (тот же разбор запроса и ошибки).
+
+    rows_for(d1, d2) — позиции за дни включительно; у каждой: поля отчёта, «_order» (id чека) и «_guests».
+    Общий для демо и для мостов к другим кассам (Poster).
+    """
+    if body.get("reportType") != "SALES":
+        raise ValueError(f"{who} есть только отчёт SALES, запрошен {body.get('reportType')!r}")
+    gb, aggs = body.get("groupByRowFields") or [], body.get("aggregateFields") or []
+    if not isinstance(gb, list) or not isinstance(aggs, list):
+        raise ValueError("groupByRowFields и aggregateFields должны быть списками")
+    for g in gb + (body.get("groupByColFields") or []):
+        if g not in cols:
+            raise ValueError(f"Unknown OLAP field: {g}")
+        if not cols[g]["groupingAllowed"]:
+            raise ValueError(f"Field {g} is not allowed for grouping")
+    for a in aggs:
+        if a not in cols:
+            raise ValueError(f"Unknown OLAP field: {a}")
+        if not cols[a]["aggregationAllowed"]:
+            raise ValueError(f"Field {a} is not allowed for aggregation")
+    f = body.get("filters") or {}
+    for field, flt in f.items():
+        if field not in cols:
+            raise ValueError(f"Unknown OLAP filter field: {field}")
+        if flt.get("filterType") not in ("IncludeValues", "ExcludeValues", "DateRange", "Range"):
+            raise ValueError(f"Unknown filterType {flt.get('filterType')!r} for {field}")
+    dr = f.get("OpenDate.Typed")
+    if not dr or dr.get("filterType") != "DateRange":
+        raise ValueError("Отчёт по продажам требует фильтр DateRange по OpenDate.Typed")
+    if dr.get("periodType", "CUSTOM") != "CUSTOM":
+        raise ValueError(f"{who} поддерживается только periodType CUSTOM")
+    d1, d2 = parse_olap_date(dr.get("from"), "OpenDate.Typed"), parse_olap_date(dr.get("to"), "OpenDate.Typed")
+    if not dr.get("includeLow", True):
+        d1 += timedelta(days=1)
+    if not dr.get("includeHigh", False):  # как в iiko: по умолчанию верхняя граница не включается
+        d2 -= timedelta(days=1)
+    rows = rows_for(d1, d2) if d1 <= d2 else []
+    for field, flt in f.items():
+        if flt.get("filterType") in ("IncludeValues", "ExcludeValues"):
+            vals = set(map(str, flt.get("values", [])))
+            inc = flt["filterType"] == "IncludeValues"
+            rows = [r for r in rows if (str(r.get(field)) in vals) == inc]
+    groups: dict[tuple, dict] = {}
+    for r in rows:
+        key = tuple(r.get(g) for g in gb)
+        acc = groups.setdefault(key, {"_orders": {}, **{a: 0 for a in aggs}})
+        acc["_orders"][r["_order"]] = r["_guests"]
+        for a in aggs:
+            if a not in ("UniqOrderId.OrdersCount", "GuestNum"):
+                acc[a] = round(acc[a] + r.get(a, 0), 2)
+    out = []
+    for key, acc in groups.items():
+        row = dict(zip(gb, key))
+        for a in aggs:
+            row[a] = (len(acc["_orders"]) if a == "UniqOrderId.OrdersCount"
+                      else sum(acc["_orders"].values()) if a == "GuestNum" else acc[a])
+        out.append(row)
+    return out
+
+
 class DemoIiko:
     """Логика «сервера iiko». handler(httpx.Request) -> httpx.Response; поверх него работает DemoServer."""
 
@@ -168,85 +239,25 @@ class DemoIiko:
                      ("UniqOrderId.OrdersCount", "Заказов"), ("GuestNum", "Количество гостей"),
                      ("ProductCostBase.ProductCost", "Себестоимость")]
 
-    def columns(self) -> dict:
+    @classmethod
+    def columns(cls) -> dict:
         cols = {f: {"name": f, "type": "DATE" if f == "OpenDate.Typed" else "STRING", "aggregationAllowed": False,
-                    "groupingAllowed": True, "filteringAllowed": True, "tags": []} for f in self.STRING_FIELDS}
-        for f, nm in self.AMOUNT_FIELDS:
+                    "groupingAllowed": True, "filteringAllowed": True, "tags": []} for f in cls.STRING_FIELDS}
+        for f, nm in cls.AMOUNT_FIELDS:
             cols[f] = {"name": nm, "type": "AMOUNT", "aggregationAllowed": True, "groupingAllowed": False,
                        "filteringAllowed": True, "tags": []}
         return cols
 
-    @staticmethod
-    def _parse_dt(v, field: str) -> date:
-        s = str(v or "")
-        for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
-            try:
-                return datetime.strptime(s, fmt).date()
-            except ValueError:
-                pass
-        raise ValueError(f"Cannot parse date '{s}' in filter {field}: expected yyyy-MM-dd or yyyy-MM-ddTHH:mm:ss.SSS")
-
     def _olap(self, body: dict) -> list[dict]:
         """Проверяет запрос так же, как iiko, и считает отчёт. ValueError -> HTTP 400."""
-        if body.get("reportType") != "SALES":
-            raise ValueError(f"В демо есть только отчёт SALES, запрошен {body.get('reportType')!r}")
-        cols = self.columns()
-        gb, aggs = body.get("groupByRowFields") or [], body.get("aggregateFields") or []
-        if not isinstance(gb, list) or not isinstance(aggs, list):
-            raise ValueError("groupByRowFields и aggregateFields должны быть списками")
-        for g in gb + (body.get("groupByColFields") or []):
-            if g not in cols:
-                raise ValueError(f"Unknown OLAP field: {g}")
-            if not cols[g]["groupingAllowed"]:
-                raise ValueError(f"Field {g} is not allowed for grouping")
-        for a in aggs:
-            if a not in cols:
-                raise ValueError(f"Unknown OLAP field: {a}")
-            if not cols[a]["aggregationAllowed"]:
-                raise ValueError(f"Field {a} is not allowed for aggregation")
-        f = body.get("filters") or {}
-        for field, flt in f.items():
-            if field not in cols:
-                raise ValueError(f"Unknown OLAP filter field: {field}")
-            if flt.get("filterType") not in ("IncludeValues", "ExcludeValues", "DateRange", "Range"):
-                raise ValueError(f"Unknown filterType {flt.get('filterType')!r} for {field}")
-        dr = f.get("OpenDate.Typed")
-        if not dr or dr.get("filterType") != "DateRange":
-            raise ValueError("Отчёт по продажам требует фильтр DateRange по OpenDate.Typed")
-        if dr.get("periodType", "CUSTOM") != "CUSTOM":
-            raise ValueError("В демо поддерживается только periodType CUSTOM")
-        d1, d2 = self._parse_dt(dr.get("from"), "OpenDate.Typed"), self._parse_dt(dr.get("to"), "OpenDate.Typed")
-        if not dr.get("includeLow", True):
-            d1 += timedelta(days=1)
-        if not dr.get("includeHigh", False):  # как в iiko: по умолчанию верхняя граница не включается
-            d2 -= timedelta(days=1)
-        rows = []
-        d = d1
-        while d <= d2:
-            for dep in self.all_deps:  # iiko отдаёт ВСЕ подразделения, если не задан фильтр
-                rows.extend(self._day(dep, d))
-            d += timedelta(days=1)
-        for field, flt in f.items():
-            if flt.get("filterType") in ("IncludeValues", "ExcludeValues"):
-                vals = set(map(str, flt.get("values", [])))
-                inc = flt["filterType"] == "IncludeValues"
-                rows = [r for r in rows if (str(r.get(field)) in vals) == inc]
-        groups: dict[tuple, dict] = {}
-        for r in rows:
-            key = tuple(r.get(g) for g in gb)
-            acc = groups.setdefault(key, {"_orders": {}, **{a: 0 for a in aggs}})
-            acc["_orders"][r["_order"]] = r["_guests"]
-            for a in aggs:
-                if a not in ("UniqOrderId.OrdersCount", "GuestNum"):
-                    acc[a] = round(acc[a] + r.get(a, 0), 2)
-        out = []
-        for key, acc in groups.items():
-            row = dict(zip(gb, key))
-            for a in aggs:
-                row[a] = (len(acc["_orders"]) if a == "UniqOrderId.OrdersCount"
-                          else sum(acc["_orders"].values()) if a == "GuestNum" else acc[a])
-            out.append(row)
-        return out
+        def rows(d1: date, d2: date) -> list[dict]:
+            out, d = [], d1
+            while d <= d2:
+                for dep in self.all_deps:  # iiko отдаёт ВСЕ подразделения, если не задан фильтр
+                    out.extend(self._day(dep, d))
+                d += timedelta(days=1)
+            return out
+        return olap_sales(body, self.columns(), rows, "В демо")
 
     # ------------------------------------------------------------ HTTP
     def handler(self, request: httpx.Request) -> httpx.Response:

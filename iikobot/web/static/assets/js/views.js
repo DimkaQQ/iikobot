@@ -1,7 +1,7 @@
 // Экраны. Все цифры приходят готовыми из тех же отчётов iiko, что использует бот (/api/data/<инструмент>).
 import {
   api, args, copyText, data, deltaHTML, deps, download, errorHTML, esc, fmt, fmtDateShort, fmtDay, fmtRange, fmtTime,
-  haptic, icon, load, moneyHTML, openLink, prevRange, range, scopeLabel, skeleton, state, today, toast,
+  haptic, icon, load, moneyHTML, openLink, prevRange, range, scopeLabel, shown, skeleton, src, state, today, toast,
 } from './core.js';
 
 const C = () => window.Charts;
@@ -161,10 +161,12 @@ export async function overview(root) {
   load($(root, '#alerts'), async (el) => {
     const items = [];
     const push = (level, what, sub, href, go = 'Открыть') => items.push(`<li class="${level}"><span class="dot"></span><span class="what">${what}${sub ? `<small>${sub}</small>` : ''}</span>${href ? `<a class="go" href="${href}">${go}</a>` : ''}</li>`);
+    const skip = Promise.reject(new Error('нет у этой кассы'));
+    skip.catch(() => {});
     const [cash, del, neg, att] = await Promise.allSettled([
-      data('cash_shifts', args()), data('deleted_items', args()),
-      data('store_balances', { departments: deps(), only_negative: true }),
-      data('employee_attendance', args({}, { from: todayISO, to: todayISO, days: 1 })),
+      shown('cash') ? data('cash_shifts', args()) : skip, shown('deleted') ? data('deleted_items', args()) : skip,
+      shown('stock') ? data('store_balances', { departments: deps(), only_negative: true }) : skip,
+      shown('shifts') ? data('employee_attendance', args({}, { from: todayISO, to: todayISO, days: 1 })) : skip,
     ]);
     if (cash.status === 'fulfilled') {
       const c = cash.value, bad = (c.смены || []).filter((x) => Math.abs(x.расхождение || 0) >= 0.01);
@@ -180,7 +182,7 @@ export async function overview(root) {
       if (nUnc) push('', `Наличные не пересчитаны: ${nUnc} ${plural(nUnc, 'смена', 'смены', 'смен')}`, 'остаток в кассе не введён — расхождение по ним неизвестно', '#/cash');
       if (!bad.length && !una.length && (c.итого?.смен ?? 0) === 0) push('', 'Кассовых смен за период нет', '', '#/cash');
       else if (!bad.length && !una.length && !nUnc) push('ok', 'Касса без расхождений', `${c.итого?.смен ?? 0} ${plural(c.итого?.смен ?? 0, 'смена', 'смены', 'смен')} за период`, '#/cash');
-    } else push('', 'Кассовые смены не загрузились', esc(cash.reason?.message || ''), '#/cash');
+    } else if (shown('cash')) push('', 'Кассовые смены не загрузились', esc(cash.reason?.message || ''), '#/cash');
     if (del.status === 'fulfilled') {
       const d = del.value;
       if ((d.итого_шт || 0) > 0) push('warn', `Удаления: ${fmt.money(d.итого_сумма)}`, `${fmt.int(d.итого_шт)} поз. после заказа`, '#/deleted');
@@ -267,7 +269,7 @@ function rankList(el, rows) {
 // ================================================================ АНАЛИТИКА
 const ANALYTICS_TABS = [['sales', 'Продажи', 'chart'], ['menu', 'Меню', 'menu'], ['waiters', 'Официанты', 'users'], ['shifts', 'Явки', 'clock'], ['deleted', 'Удаления', 'trash']];
 function tabs(active) {
-  return `<nav class="tabs pills" aria-label="Разделы аналитики">${ANALYTICS_TABS.map(([k, t, i]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${icon(i, 16)}${t}</a>`).join('')}</nav>`;
+  return `<nav class="tabs pills" aria-label="Разделы аналитики">${ANALYTICS_TABS.filter(([k]) => shown(k)).map(([k, t, i]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${icon(i, 16)}${t}</a>`).join('')}</nav>`;
 }
 
 // незакрытая явка: в iiko нет даты конца (у нас — текст «на смене…» вместо даты)
@@ -375,8 +377,8 @@ export async function waiters(root) {
     const hasUpsell = d.группы_допродаж?.length && rows.some((r) => r['допродажи_доля_выручки_%'] != null);
     if (rows.length && !hasUpsell) {
       // допродажи не настроены (у каждого ресторана свои группы) — говорим о выручке и подсказываем, где включить
-      const top = [...rows].sort((a, b) => (b.выручка || 0) - (a.выручка || 0))[0];
-      $(root, '#lead').innerHTML = `Больше всех продал <b>${esc(top.официант)}</b>: ${fmt.money(top.выручка)}. ${state.me.saas?.director ? '<a href="#/company">Отметьте группы допродаж</a>, чтобы видеть, кто лучше допродаёт.' : 'Чтобы видеть допродажи, директор отмечает их группы в настройках.'}`;
+      const top = [...rows].sort((a, b) => (b.выручка_со_скидкой || 0) - (a.выручка_со_скидкой || 0))[0];
+      $(root, '#lead').innerHTML = `Больше всех продал <b>${esc(top.официант)}</b>: ${fmt.money(top.выручка_со_скидкой)}. ${state.me.saas?.director ? '<a href="#/company">Отметьте группы допродаж</a>, чтобы видеть, кто лучше допродаёт.' : 'Чтобы видеть допродажи, директор отмечает их группы в настройках.'}`;
     } else if (rows.length) {
       const best = [...rows].sort((a, b) => (b['допродажи_доля_выручки_%'] || 0) - (a['допродажи_доля_выручки_%'] || 0));
       $(root, '#lead').innerHTML = `Лучше всех допродаёт <b>${esc(best[0].официант)}</b> — ${fmt.pct(best[0]['допродажи_доля_выручки_%'])} выручки; меньше всех — ${esc(best.at(-1).официант)}, ${fmt.pct(best.at(-1)['допродажи_доля_выручки_%'])}.`;
@@ -510,7 +512,7 @@ export async function stock(root, q) {
 }
 
 export async function staff(root) {
-  root.innerHTML = `${head('Сотрудники', 'Список из iiko по вашим ресторанам. PIN-коды и пароли не показываются.')}
+  root.innerHTML = `${head('Сотрудники', `Список из ${src()} по вашим ресторанам. PIN-коды и пароли не показываются.`)}
     <section class="panel"><div class="toolbar"><label class="search">${icon('search', 18)}<input type="search" id="q" placeholder="Имя или должность" aria-label="Найти сотрудника"></label>${xlsxBtn('x-emp')}</div><div id="tbl"></div></section>`;
   let rid = null;
   bindXlsx(root, 'x-emp', 'Сотрудники', () => rid);
@@ -563,7 +565,7 @@ export async function reports(root, q) {
     return;
   }
   let tpl = sessionStorage.getItem('iikobot.tpl') || 'chain';
-  root.innerHTML = `${head('Отчёты', `${esc(scopeLabel())}, ${esc(fmtRange(r))} — данные берутся из iiko в момент формирования`)}${tabsHTML}
+  root.innerHTML = `${head('Отчёты', `${esc(scopeLabel())}, ${esc(fmtRange(r))} — данные берутся из ${src()} в момент формирования`)}${tabsHTML}
     <div class="grid two no-print">
       <section><h2 class="section-title" style="margin-top:0">Что собрать</h2><div class="choice" id="tpls">${TEMPLATES.map(([k, t, s]) => `<label><input type="radio" name="tpl" value="${k}" ${k === tpl ? 'checked' : ''}><span><b>${esc(t)}</b><small>${esc(s)}</small></span></label>`).join('')}</div></section>
       <section><details id="secs-box" class="secs-box"><summary class="section-title" style="margin-top:0;cursor:pointer">Разделы: <span id="secs-n"></span></summary><div class="choice" id="secs"></div></details></section>
@@ -586,7 +588,7 @@ export async function reports(root, q) {
     const title = `${TEMPLATES.find(([k]) => k === tpl)[1]}: ${scopeLabel()}, ${fmtRange(r)}`;
     const out = $(root, '#out'), btn = $(root, '#build');
     btn.disabled = true;
-    out.innerHTML = `<section class="panel"><div class="panel-head"><h2>Собираю из iiko</h2></div><ol class="steps">${keys.map((k) => `<li data-k="${k}">${icon('clock', 16)}${esc(SECTIONS[k][0])}</li>`).join('')}</ol></section>`;
+    out.innerHTML = `<section class="panel"><div class="panel-head"><h2>Собираю из ${src()}</h2></div><ol class="steps">${keys.map((k) => `<li data-k="${k}">${icon('clock', 16)}${esc(SECTIONS[k][0])}</li>`).join('')}</ol></section>`;
     const done = [];
     for (const k of keys) {
       const li = out.querySelector(`[data-k="${k}"]`);
@@ -730,13 +732,13 @@ export async function assistant(root) {
     <form class="composer" id="form" autocomplete="off">
       <button type="button" class="round ghost" id="mic" aria-label="Сказать голосом">${icon('mic', 20)}</button>
       <div class="rec-bar" id="recbar" hidden><span class="red"></span><span id="rectime">0:00</span><span class="lvl"><i id="lvl"></i></span><button type="button" class="link-btn" id="reccancel">Отмена</button></div>
-      <textarea id="text" rows="1" placeholder="Вопрос по данным iiko" aria-label="Вопрос"></textarea>
+      <textarea id="text" rows="1" placeholder="Вопрос по данным ${src()}" aria-label="Вопрос"></textarea>
       <button class="round" id="send" aria-label="Отправить">${icon('send', 20)}</button>
     </form>`;
   const chat = $(root, '#chat'), ta = $(root, '#text');
   const render = () => {
     if (!chatLog.length) {
-      chat.innerHTML = `<p class="finding">Отвечаю только по данным из iiko: сам запрашиваю нужные отчёты и показываю, откуда цифры. Можно говорить голосом.</p><div class="suggest">${SUGGEST.map((s) => `<button type="button">${esc(s)}</button>`).join('')}</div>`;
+      chat.innerHTML = `<p class="finding">Отвечаю только по данным из ${src()}: сам запрашиваю нужные отчёты и показываю, откуда цифры. Можно говорить голосом.</p><div class="suggest">${SUGGEST.map((s) => `<button type="button">${esc(s)}</button>`).join('')}</div>`;
       chat.querySelectorAll('.suggest button').forEach((b) => b.addEventListener('click', () => ask(b.textContent)));
       return;
     }
@@ -818,7 +820,7 @@ export async function assistant(root) {
       const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : (rec.mimeType || '').includes('ogg') ? 'ogg' : 'webm';
       const fd = new FormData(); fd.append('audio', blob, 'voice.' + ext);
       ta.placeholder = 'Распознаю…'; ta.disabled = true;
-      try { const r2 = await api('/api/voice', fd); ask(r2.text, true); } catch (e) { toast(e.message, 'error'); } finally { ta.disabled = false; ta.placeholder = 'Вопрос по данным iiko'; }
+      try { const r2 = await api('/api/voice', fd); ask(r2.text, true); } catch (e) { toast(e.message, 'error'); } finally { ta.disabled = false; ta.placeholder = `Вопрос по данным ${src()}`; }
     };
     // уровень громкости — чтобы было видно, что микрофон слышит
     try {
@@ -844,23 +846,23 @@ export async function more(root, q, ctx) {
   const item = (href, ico, title, sub, tone = '') => `<a href="${href}"><span class="tile-ico ${tone}">${icon(ico)}</span><span>${esc(title)}<small>${esc(sub)}</small></span><span class="chev">${icon('chevron', 18)}</span></a>`;
   const manage = [
     me.user.admin && item('#/access', 'shield', 'Доступ', 'Пригласить управляющих, роли и рестораны', 'violet'),
-    me.saas?.director && item('#/company', 'gear', 'Компания', 'Рестораны, планы, допродажи, подключение iiko', 'slate'),
+    me.saas?.director && item('#/company', 'gear', 'Компания', me.pos === 'poster' ? 'Рестораны, планы, допродажи, подключение Poster' : 'Рестораны, планы, допродажи, подключение iiko', 'slate'),
     me.saas && item('#/subscription', 'card', 'Подписка', me.saas.tenants.length > 1 ? 'Тариф, срок и мои компании' : 'Тариф и срок', 'green'),
     me.saas?.super && item('#/admin', 'briefcase', 'Клиенты сервиса', 'Все компании, продление и тарифы', 'amber'),
   ].filter(Boolean);
   root.innerHTML = `${head('Ещё', 'Остальные разделы и настройки')}
-    <h2 class="section-title">Деньги и склад</h2>
+    <h2 class="section-title">${me.pos === 'poster' ? 'Команда' : 'Деньги и склад'}</h2>
     <div class="menu-list rich">
-      ${item('#/cash', 'cash', 'Касса', 'Кассовые смены и расхождения', 'green')}
-      ${item('#/stock', 'box', 'Склад', 'Остатки и минусы на складах', 'amber')}
-      ${item('#/staff', 'users', 'Сотрудники', 'Команда из iiko: должности и ставки', 'blue')}
+      ${shown('cash') ? item('#/cash', 'cash', 'Касса', 'Кассовые смены и расхождения', 'green') : ''}
+      ${shown('stock') ? item('#/stock', 'box', 'Склад', 'Остатки и минусы на складах', 'amber') : ''}
+      ${item('#/staff', 'users', 'Сотрудники', me.pos === 'poster' ? 'Команда из Poster' : 'Команда из iiko: должности и ставки', 'blue')}
     </div>
     ${manage.length ? `<h2 class="section-title">Управление</h2><div class="menu-list rich">${manage.join('')}</div>` : ''}
     <h2 class="section-title">Приложение</h2>
     <div class="menu-list">
       ${ctx.canInstall() ? `<button id="install">${icon('install')}Установить на экран «Домой»</button>` : ''}
       ${ctx.iosHint() ? `<div class="hint-row">${icon('install')} Чтобы установить на iPhone: «Поделиться» → «На экран Домой».</div>` : ''}
-      <button id="refresh">${icon('refresh')}Обновить данные из iiko</button>
+      <button id="refresh">${icon('refresh')}Обновить данные из ${src()}</button>
       <button id="logout" class="danger-row">${icon('logout')}Выйти</button>
     </div>
     <p class="section-title">${esc(me.user.name)}${me.demo ? ' · демо-данные' : ''}. ${esc(me.user.role_title || me.org.role)}: ${esc(me.org.departments.length > 1 && !me.org.restaurant ? 'все рестораны' : me.org.departments.join(', '))}.</p>`;

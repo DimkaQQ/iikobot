@@ -146,9 +146,10 @@ class Settings:
             int(x) for x in os.getenv("TELEGRAM_ALLOWED_USERS", "").replace(" ", "").split(",") if x
         }
         return cls(
-            iiko_url=os.environ.get("IIKO_URL", "").rstrip("/"),
-            iiko_login=os.environ.get("IIKO_LOGIN", ""),
-            iiko_password=os.environ.get("IIKO_PASSWORD", ""),
+            # касса Poster вместо iiko: POSTER_TOKEN (Доступ → Интеграции → Личная интеграция)
+            iiko_url="poster://" if os.getenv("POSTER_TOKEN", "").strip() else os.environ.get("IIKO_URL", "").rstrip("/"),
+            iiko_login="poster" if os.getenv("POSTER_TOKEN", "").strip() else os.environ.get("IIKO_LOGIN", ""),
+            iiko_password=os.getenv("POSTER_TOKEN", "").strip() or os.environ.get("IIKO_PASSWORD", ""),
             iiko_verify_ssl=os.getenv("IIKO_VERIFY_SSL", "true").lower() not in ("0", "false", "no"),
             claude_model=os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
             telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
@@ -166,4 +167,7 @@ def make_iiko_client(s: Settings):
         from .demo import DEMO_LOGIN, DEMO_PASSWORD, demo_server
         deps = s.org.chain_departments or ([s.org.restaurant] if s.org.restaurant else None)
         return IikoClient(demo_server(deps).url, DEMO_LOGIN, DEMO_PASSWORD)
+    from .poster import is_poster, poster_client
+    if is_poster(s.iiko_url):
+        return poster_client(s.iiko_password)
     return IikoClient(s.iiko_url, s.iiko_login, s.iiko_password, s.iiko_verify_ssl)

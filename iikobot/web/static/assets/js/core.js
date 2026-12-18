@@ -5,6 +5,11 @@ export const inTelegram = !!(tg && tg.initData);
 
 // ---------------------------------------------------------------- состояние
 const saved = JSON.parse(localStorage.getItem('iikobot.state') || '{}');
+// разделы, которых нет у кассы Poster (смены iiko, явки, склады iiko, удаления после заказа)
+const POSTER_HIDE = ['shifts', 'deleted', 'cash', 'stock'];
+export const src = () => (state.me?.pos === 'poster' ? 'Poster' : 'iiko');   // откуда данные — для подписей
+export const shown = (k) => !(state.me?.pos === 'poster' && POSTER_HIDE.includes(k));
+
 export const state = {
   token: localStorage.getItem('iikobot.token') || '',
   me: null,
