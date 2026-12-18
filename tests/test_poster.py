@@ -23,6 +23,7 @@ class FakePoster:
 
     def __init__(self):
         self.calls = []
+        self.paid = 1450000          # оплаты за DAY в копейках: 10 000 ₸ + 4 500 ₸
 
     def receipts(self, d: date):
         if d != DAY:
@@ -64,6 +65,9 @@ class FakePoster:
                  "spots": [{"spot_id": "1", "price": "400000"}]},
                 {"product_id": "30", "product_name": "Круассан", "category_name": "Выпечка", "workshop": "1", "cost": "30000",
                  "spots": [{"spot_id": "1", "price": "100000"}]}]})
+        if m == "dash.getPaymentsReport":
+            return httpx.Response(200, json={"response": {"days": [{"date": DAY.isoformat(), "payed_sum_sum": str(self.paid)}],
+                                                          "total": {"payed_sum_sum": self.paid}}})
         if m == "dash.getSpotsSales":
             return httpx.Response(200, json={"response": {"revenue": 0}})
         if m == "dash.getTransactions":
@@ -160,3 +164,40 @@ async def test_app_screens_on_poster(saas, poster):
         out[f"{tool}{extra}"] = (r.status, (await r.text())[:300])
     for k in ("sales_breakdown{'group_by': 'waiter'}", "sales_breakdown{'group_by': 'dish'}", "sales_breakdown{'group_by': 'pay_type'}", "menu_abc{}", "waiter_performance{}"):
         assert out[k][0] == 200, (k, out[k])
+
+
+async def test_reconcile_with_poster_report(poster):
+    from iikobot.poster import reconcile
+    b = PosterBridge(TOKEN)
+    try:
+        rows = await reconcile(b, DAY - timedelta(days=1), DAY)
+        assert rows[-1] == {"дата": DAY.isoformat(), "чеков": 2, "выручка_бота": 14500, "оплаты_poster": 14500,
+                            "разница": 0, "разница_%": 0, "ok": True}
+        assert rows[0]["ok"] and rows[0]["чеков"] == 0          # пустой день: 0 = 0
+        poster.paid = 1600000
+        b._days.clear()
+        assert not (await reconcile(b, DAY, DAY))[0]["ok"]       # расхождение больше 1% видно
+    finally:
+        await b.aclose()
+
+
+async def test_poster_cli(poster, monkeypatch, capsys):
+    from iikobot.poster import _main
+    monkeypatch.setenv("POSTER_TOKEN", TOKEN)
+    monkeypatch.setenv("ENV_FILE", "/nonexistent")
+    assert await _main(["--days", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "Кофейня на Абая" in out and "Всё сходится" in out and TOKEN not in out
+
+
+async def test_poster_cli_by_tenant_name(saas, poster, monkeypatch, capsys):
+    from iikobot.poster import _main
+    a = await login(saas, 1)
+    await saas.post("/api/signup", headers=a, json={"name": "Кофейни Тюльпан", "contact": "+77000000000", "system": "poster",
+                                                   "token": TOKEN, "departments": ["Кофейня на Абая"]})
+    monkeypatch.setenv("SAAS_DATA", str(saas.hub.root))
+    monkeypatch.setenv("ENV_FILE", "/nonexistent")
+    monkeypatch.delenv("POSTER_TOKEN", raising=False)
+    assert await _main(["--days", "1", "--tenant", "кофейни тюльпан"]) == 0
+    with pytest.raises(SystemExit, match="не найдена"):
+        await _main(["--tenant", "Чужая"])

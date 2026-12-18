@@ -25,7 +25,7 @@ async def check_iiko(s: Settings) -> None:
                "Или включите IIKO_DEMO=true, чтобы проверить бота на демо-данных")
         return
     iiko = make_iiko_client(s)
-    where = "демо-сервер (выдуманные данные)" if s.demo else s.iiko_url
+    where = "демо-сервер (выдуманные данные)" if s.demo else ("Poster" if s.iiko_url.startswith("poster://") else s.iiko_url)
     try:
         deps = await iiko.departments()
         report(OK, f"iiko: вход выполнен — {where}")
@@ -53,7 +53,11 @@ async def check_iiko(s: Settings) -> None:
         rows = await iiko.olap("SALES", ["Department"], ["DishDiscountSumInt"], y, y, dep_filter)
         total = sum(float(r.get("DishDiscountSumInt") or 0) for r in rows)
         report(OK, f"iiko: продажи за вчера ({y}) получены: {total:,.0f}".replace(",", " "))
-        await check_rights(iiko, deps, y)
+        from .poster import is_poster
+        if is_poster(s.iiko_url):
+            await check_poster(s)
+        else:
+            await check_rights(iiko, deps, y)
     except Exception as e:
         hint = ""
         text = str(e)
@@ -68,6 +72,20 @@ async def check_iiko(s: Settings) -> None:
         report(BAD, f"iiko: ошибка — {type(e).__name__}: {text[:300]}", hint)
     finally:
         await iiko.close()
+
+
+async def check_poster(s: Settings) -> None:
+    """Poster: вчерашняя выручка бота против отчёта Poster «Оплаты»."""
+    from .poster import PosterBridge, reconcile
+    bridge = PosterBridge(s.iiko_password)
+    try:
+        y = bridge.today - timedelta(days=1)
+        r = (await reconcile(bridge, y, y))[0]
+        text = f"бот {r['выручка_бота']:,.0f}, Poster {r['оплаты_poster']:,.0f}, разница {r['разница_%']}%".replace(",", " ")
+        report(OK if r["ok"] else WARN, f"Poster: сверка за {y}: {text}",
+               "" if r["ok"] else "Подробно за неделю: python -m iikobot.poster --days 7")
+    finally:
+        await bridge.aclose()
 
 
 async def check_rights(iiko, deps: list, y: date) -> None:

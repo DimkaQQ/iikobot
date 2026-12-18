@@ -379,3 +379,79 @@ async def probe_poster(token: str) -> dict[str, Any]:
     if not names:
         raise ValueError("Токен подошёл, но в Poster нет ни одного заведения")
     return {"departments": names}
+
+
+# ---------------------------------------------------------------- сверка с собственной статистикой Poster
+async def reconcile(bridge: PosterBridge, d1: date, d2: date) -> list[dict[str, Any]]:
+    """По дням: выручка, как её считает бот, против оплат из отчёта Poster (dash.getPaymentsReport).
+
+    Отчёт Poster по оплатам отдаёт дни только для периода до 65 дней, поэтому берём кусками по 60.
+    Расхождение больше 1% — повод сравнить чеки дня вручную (например, чаевые или возвраты).
+    """
+    theirs: dict[str, float] = {}
+    start = d1
+    while start <= d2:
+        end = min(d2, start + timedelta(days=59))
+        rep = await bridge.api("dash.getPaymentsReport", date_from=start.strftime("%Y%m%d"), date_to=end.strftime("%Y%m%d"))
+        for day in (rep or {}).get("days") or []:
+            if len(str(day.get("date", ""))) == 10:
+                theirs[str(day["date"])] = _num(day.get("payed_sum_sum")) / 100
+        start = end + timedelta(days=1)
+    out, d = [], d1
+    while d <= d2:
+        rows = await bridge.day_rows(d)
+        ours = round(sum(r["DishDiscountSumInt"] for r in rows), 2)
+        orders = len({r["_order"] for r in rows})
+        poster = round(theirs.get(d.isoformat(), 0.0), 2)
+        diff = round(ours - poster, 2)
+        pct = round(diff / poster * 100, 2) if poster else (0.0 if not ours else 100.0)
+        out.append({"дата": d.isoformat(), "чеков": orders, "выручка_бота": ours, "оплаты_poster": poster,
+                    "разница": diff, "разница_%": pct, "ok": abs(pct) <= 1.0})
+        d += timedelta(days=1)
+    return out
+
+
+def _token_from_args(argv: list[str]) -> str:
+    """POSTER_TOKEN из .env, а в режиме сервиса — по --tenant <id> из зашифрованного реестра компаний."""
+    from pathlib import Path
+    from dotenv import load_dotenv
+    load_dotenv(os.getenv("ENV_FILE", Path.cwd() / ".env"))
+    if "--tenant" in argv:
+        tid = argv[argv.index("--tenant") + 1]
+        from .saas import TenantRegistry, Vault
+        root = Path(os.getenv("SAAS_DATA", "data"))
+        ts = [x for x in TenantRegistry(root / "saas" / "tenants.json").all() if is_poster(x.iiko_url)]
+        t = next((x for x in ts if x.id == tid), None) or next((x for x in ts if x.name.casefold() == tid.casefold()), None)
+        if t is None or not is_poster(t.iiko_url):
+            raise SystemExit(f"Компания «{tid}» с Poster не найдена: укажите её название, как в «Клиенты сервиса»")
+        return Vault(root / "saas" / "secret.key").decrypt(t.iiko_password)
+    token = os.getenv("POSTER_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("Задайте POSTER_TOKEN в .env или укажите --tenant «Название компании»")
+    return token
+
+
+async def _main(argv: list[str]) -> int:
+    days = int(argv[argv.index("--days") + 1]) if "--days" in argv else 7
+    bridge = PosterBridge(_token_from_args(argv))
+    try:
+        y = bridge.today - timedelta(days=1)
+        spots = await bridge.spots()
+        print("Заведения Poster:", ", ".join(spots.values()))
+        rows = await reconcile(bridge, y - timedelta(days=days - 1), y)
+    finally:
+        await bridge.aclose()
+    print(f"\n{'дата':<12}{'чеков':>7}{'бот':>16}{'Poster':>16}{'разница':>12}")
+    for r in rows:
+        mark = "✅" if r["ok"] else "⚠️"
+        print(f"{r['дата']:<12}{r['чеков']:>7}{r['выручка_бота']:>16,.0f}{r['оплаты_poster']:>16,.0f}{r['разница_%']:>11.2f}% {mark}"
+              .replace(",", " "))
+    bad = [r for r in rows if not r["ok"]]
+    print("\nВсё сходится с отчётом Poster «Оплаты»." if not bad else
+          f"\nРасхождение больше 1% в {len(bad)} дн.: сравните эти дни в Poster (Статистика → Оплаты и Чеки).")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":   # python -m iikobot.poster [--days 14] [--tenant <название или id>]
+    import sys
+    raise SystemExit(asyncio.run(_main(sys.argv[1:])))
